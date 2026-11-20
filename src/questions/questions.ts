@@ -304,7 +304,9 @@ const parameters = Type.Object({
   }), { maxItems: 12, description: "Real choices only. For yes/no questions, supply Yes and No options. Omit only for genuinely open-ended questions; custom text is always available." })),
   recommended_option: Type.Optional(Type.Integer({ minimum: 1, maximum: 12, description: "1-based index of the recommended option. Never a default answer or automatic approval." })),
   rationale: Type.Optional(Type.String({ maxLength: 2000, description: "Why that option is recommended; requires recommended_option." })),
-  question_id: Type.Optional(Type.Integer({ minimum: 1, description: "Reuse an existing pending ID only for the same question. Never reuse an answered or dismissed ID." })),
+  question_id: Type.Optional(Type.Union([Type.Null(), Type.Integer({ minimum: 1 })], {
+    description: "For a NEW question, use null or omit this field; the tool assigns the ID. Supply a number only to reuse a known pending question with the same wording and options. Never guess a number.",
+  })),
 });
 
 /** Explicit question input; unlike the compact renderer this intentionally adds model/user interaction. */
@@ -346,6 +348,7 @@ export function registerQuestions(pi: ExtensionAPI, enabled: boolean): void {
     stateVersion++;
   };
   let nextId = 1;
+  let rejectedReuse = false;
   let generation = 0;
   let currentContext: ExtensionContext | undefined;
   let sessionId: string | undefined;
@@ -520,6 +523,7 @@ export function registerQuestions(pi: ExtensionAPI, enabled: boolean): void {
   };
   const clearUI = () => {
     generation++;
+    rejectedReuse = false;
     disposeViewports();
     retireTranscript();
     changedCalls.clear();
@@ -722,15 +726,15 @@ export function registerQuestions(pi: ExtensionAPI, enabled: boolean): void {
     }
   };
 
-  const resultFor = (record: QuestionRecord | undefined, status: QuestionDetails["status"], reason?: string) => ({
+  const resultFor = (record: QuestionRecord | undefined, status: QuestionDetails["status"], reason?: string, terminate = status === "unavailable") => ({
     content: [{ type: "text" as const, text: status === "answered" && record
       ? `Q${record.id} answered by the user: ${record.answer!.text}${record.answer?.optionIndex !== undefined ? `\nSelected option ${record.answer.optionIndex + 1}.` : ""}`
       : `${record ? `Q${record.id}: ` : ""}${reason ?? "Pending. No answer or approval was given. Click Questions or use /q to answer."}` }],
     details: { status, question: record ? structuredClone(record) : undefined, reason } as QuestionDetails,
     // A pending question does not end the run: the agent continues independent work and its
-    // response, and the submitted answer steers a later safe turn. Unavailable calls (no UI,
-    // busy dialog, mixed batch) still stop so workers route the question to their lead.
-    ...(status === "unavailable" ? { terminate: true } : {}),
+    // response, and the submitted answer steers a later safe turn. Pi stops only if every
+    // result in the current batch requests termination; this is not an authorization gate.
+    ...(terminate ? { terminate: true } : {}),
     ...(status === "error" ? { isError: true } : {}),
   });
 
@@ -743,6 +747,7 @@ export function registerQuestions(pi: ExtensionAPI, enabled: boolean): void {
   });
   pi.on("message_end", (event, ctx) => {
     ensureContext(ctx);
+    if (event.message.role === "user") rejectedReuse = false;
     if (event.message.role === "assistant") captureProse(textContent(event.message), true);
     confirmMessage(event.message);
     refresh();
@@ -771,6 +776,7 @@ export function registerQuestions(pi: ExtensionAPI, enabled: boolean): void {
   });
   pi.on("agent_settled", (_event, ctx) => {
     ensureContext(ctx);
+    rejectedReuse = false;
     // Settlement is notification-only: messages are already durable, so reconciliation need not
     // append more snapshots. Restoration performs the same reconciliation from those messages.
     for (const entry of ctx.sessionManager.getBranch()) if (entry.type === "message") confirmMessage(entry.message);
@@ -806,10 +812,11 @@ export function registerQuestions(pi: ExtensionAPI, enabled: boolean): void {
       "Use ask_user only for questions you would otherwise ask; do not ask extra questions. Ask one per call. For yes/no questions, supply selectable Yes and No options; offer concrete choices for other decisions. Omit options only for genuinely open-ended questions. Custom text is always available; recommendations never select an answer.",
       "Questions supplement your response; they never replace it. Ask as soon as a question arises, including in the middle of work. Asking doesn't end your turn: continue work and explanations that don't depend on the answer, then give your normal response with the context needed to decide. Don't start actions that require the answer until the user submits it.",
       "Call ask_user ALONE in its assistant turn, never alongside other tool calls; explanatory text in the same message is expected. Sequential execution is NOT an authorization gate for siblings. Do not execute actions dependent on an answer until a later turn after an explicit user answer.",
-      "Only the extension allocates Q-number IDs; never put a Qn label in the question text. Reuse question_id only for the unchanged pending question, never answered or dismissed IDs. Never invent user answers, treat an unsubmitted selection or recommendation as approval, or treat dismissal/defer/unavailable/abort as an answer.",
+      "For a new ask_user question, omit question_id or set it to null. Only the extension allocates Q-number IDs; never put a Qn label in the question text. Supply a number only for a known, unchanged pending question. After an ID error, follow the recovery instructions once; do not guess another ID.",
+      "Never invent user answers, treat an unsubmitted selection or recommendation as approval, or treat dismissal/defer/unavailable/abort as an answer.",
       "Background workers must report their questions to the lead agent for interactive routing; headless calls remain unanswered. If ask_user is unavailable, ask labeled Qn prose; /q can capture it.",
     ],
-    description: "Save ONE question for the user without opening an answer dialog. Asking doesn't end the turn: continue independent work and your response, but no action that requires the answer. Call ALONE, not with sibling tools: this is not a mechanical authorization fence. Returns an extension-assigned Q-number and an explicitly pending result, never an inferred answer. The user opens Questions or /q and explicitly submits an answer later; submission steers the next safe model turn without aborting tools. Supply Yes and No options for yes/no questions; omit options only for genuinely open-ended questions. Recommendations are not approval. Workers report questions to their lead.",
+    description: "Save ONE question for the user without opening an answer dialog. Asking doesn't end the turn: continue independent work and your response, but no action that requires the answer. Call ALONE, not with sibling tools: this is not a mechanical authorization fence. For a new question, omit question_id or set it to null; the tool assigns the ID. The user opens Questions or /q and explicitly submits an answer later; submission steers the next safe model turn without aborting tools. Supply Yes and No options for yes/no questions; omit options only for genuinely open-ended questions. Recommendations are not approval. Workers report questions to their lead.",
     parameters,
     async execute(toolCallId, params, signal, _onUpdate, ctx) {
       ensureContext(ctx);
@@ -819,11 +826,22 @@ export function registerQuestions(pi: ExtensionAPI, enabled: boolean): void {
       if (!question || options.some(option => !option.label) || (recommended !== undefined && (recommended < 0 || recommended >= options.length)) || (params.rationale && recommended === undefined)) {
         return resultFor(undefined, "error", "Provide a nonempty question/options and a valid 1-based recommended_option; rationale requires a recommendation. No answer or approval was given.");
       }
-      const previous = params.question_id === undefined ? undefined : records.get(params.question_id);
-      if (params.question_id !== undefined && (!previous || previous.status !== "pending" || previous.question !== question
+      const requestedId = params.question_id ?? undefined;
+      const previous = requestedId === undefined ? undefined : records.get(requestedId);
+      if (requestedId !== undefined && (!previous || previous.status !== "pending" || previous.question !== question
         || ((previous.source !== "prose" || previous.options.length > 0) && optionsKey(previous.options) !== optionsKey(options)))) {
-        return resultFor(previous, "error", `Q${params.question_id} cannot be reassigned: it must be an existing unanswered question with unchanged wording/options. No new ID was allocated and no approval was given.`);
+        const problem = !previous ? `Q${requestedId} is not on this branch.`
+          : previous.status !== "pending" ? `Q${requestedId} is already ${previous.status}; do not re-ask it.`
+            : `Q${requestedId} is pending with different wording or choices. Leave it pending; do not replace or duplicate it.`;
+        const outcome = "No question was saved or changed, and no answer or approval was given.";
+        // Allow one correction, but don't send a standalone call back to the model to guess again.
+        if (rejectedReuse) {
+          return resultFor(undefined, "error", `${problem} ${outcome} Stopped after a second rejected question ID. For a genuinely new question, omit question_id or set it to null.`, true);
+        }
+        rejectedReuse = true;
+        return resultFor(undefined, "error", `${problem} ${outcome} If this is a genuinely new question, retry once with question_id omitted or null so ask_user can assign it. Do not try a different number.`);
       }
+      rejectedReuse = false;
       if (previous && active?.id === previous.id) {
         // Preserve the object/scope the open dialog owns; replacing even an unchanged record
         // would invalidate its Submit/Dismiss identity guard and silently lose the user action.

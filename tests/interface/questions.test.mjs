@@ -16,6 +16,8 @@ const fromPi = path => import(pathToFileURL(join(root, path)).href);
 const { loadExtensions } = await fromPi("dist/core/extensions/loader.js");
 const { SessionManager } = await fromPi("dist/core/session-manager.js");
 const { AgentSession } = await fromPi("dist/core/agent-session.js");
+const agentCoreRoot = dirname(requirePi.resolve("@earendil-works/pi-agent-core/package.json"));
+const { runAgentLoop } = await import(pathToFileURL(join(agentCoreRoot, "dist/index.js")).href);
 const { KeybindingsManager } = await fromPi("dist/core/keybindings.js");
 const { ToolExecutionComponent } = await fromPi("dist/modes/interactive/components/tool-execution.js");
 const themes = await fromPi("dist/modes/interactive/theme/theme.js");
@@ -1074,7 +1076,8 @@ test("sequential labels span calls/prose/explicit answers, and answered IDs cann
   assert.equal(next.details.question.id, 6);
   const rejected = await h.ask({ question: "Which target?", question_id: 5 });
   assert.equal(rejected.isError, true);
-  assert.match(rejected.content[0].text, /cannot be reassigned/);
+  assert.match(rejected.content[0].text, /Q5 is already answered; do not re-ask it/);
+  assert.equal(rejected.details.question, undefined, "an ID error must not attach a previous answer");
   await h.input("Q10: explicit answer to an untracked old question");
   assert.equal((await h.ask()).details.question.id, 11);
 });
@@ -1118,9 +1121,50 @@ test("unchanged unanswered question ID can reopen; changed scope/options are rej
   const first = await h.ask();
   const second = await h.ask({ question: "Proceed?", question_id: 1 });
   assert.equal(second.details.question.id, first.details.question.id);
-  assert.equal((await h.ask({ question: "Delete everything?", question_id: 1 })).isError, true);
-  assert.equal((await h.ask({ question: "Proceed?", question_id: 1, options: [{ label: "yes" }] })).isError, true);
+  const changedQuestion = await h.ask({ question: "Delete everything?", question_id: 1 });
+  assert.equal(changedQuestion.isError, true);
+  assert.match(changedQuestion.content[0].text, /different wording or choices.*do not replace or duplicate it/);
+  const changedChoices = await h.ask({ question: "Proceed?", question_id: 1, options: [{ label: "yes" }] });
+  assert.equal(changedChoices.isError, true);
+  assert.deepEqual(h.records(), [first.details.question, second.details.question]);
   assert.equal((await h.ask({ question: "Next?" })).details.question.id, 2);
+});
+
+test("Pi stops a standalone guessed question ID loop after one retry, but a corrected new ask can continue", async () => {
+  for (const [retry, savesQuestion] of [[2, false], [null, true], [undefined, true]]) {
+    const h = await harness();
+    let requests = 0;
+    const question = "Which target should I use?";
+    const messages = await runAgentLoop([user("Continue checking the configuration.")], {
+      messages: [], tools: [{ ...h.tool, execute: (id, args, signal, onUpdate) => h.tool.execute(id, args, signal, onUpdate, h.ctx) }],
+    }, { model: {}, convertToLlm: messages => messages }, async event => {
+      if (event.type === "message_end") await h.message(event.message);
+    }, undefined, () => {
+      const turn = ++requests;
+      const question_id = turn === 1 ? 1 : retry;
+      const args = { question, ...(question_id === undefined ? {} : { question_id }) };
+      const reply = turn <= 2 ? { ...assistant(""), stopReason: "toolUse",
+        content: [{ type: "toolCall", id: `retry-${turn}`, name: "ask_user", arguments: args }] }
+        : assistant("I can continue the independent checks.");
+      // Deliver just the final synthetic response; the real loop validates and executes it.
+      return { async *[Symbol.asyncIterator]() {}, async result() { return reply; } };
+    });
+    const [first, second] = messages.filter(message => message.role === "toolResult");
+    assert.equal(first.isError, true);
+    assert.match(first.content[0].text, /retry once with question_id omitted or null.*Do not try a different number/);
+    assert.equal(requests, savesQuestion ? 3 : 2, "Pi only requests another assistant reply if the retry can continue");
+    assert.equal(second.isError, !savesQuestion);
+    assert.equal(h.records().length, savesQuestion ? 1 : 0);
+    if (savesQuestion) {
+      assert.equal(second.details.status, "pending");
+      assert.equal(second.details.question.id, 1, "the rejected call did not reserve its guessed ID");
+    } else {
+      assert.match(second.content[0].text, /No question was saved or changed.*no answer or approval.*Stopped after a second/);
+      await h.emit("agent_settled");
+      assert.equal((await h.ask({ question, question_id: 3 })).terminate, undefined, "a later run gets its own correction");
+    }
+    assert.equal(h.sent.length, 0, "neither a failure nor a pending question sends an answer");
+  }
 });
 
 test("restart restores deferred questions and resumes sequence without automatically showing/answering", async () => {
