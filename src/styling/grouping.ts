@@ -3,7 +3,7 @@ import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import { type Component, Container, MouseRegion, Spacer, type TuiMouseEvent, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { Settings } from "../settings/interface.ts";
 import { toolBackground, toolStatus, toolStatusText } from "./palette.ts";
-import { registerTranscriptProjection, TranscriptMeasurement } from "./transcript-measurement.ts";
+import { registerTranscriptProjection, resetNativeTranscriptLayout, TranscriptMeasurement } from "./transcript-measurement.ts";
 
 // Pi 1.4's transcript container is not an extension API. Keep this adapter
 // instance-local, fail open, and leave the native tree authoritative for updates,
@@ -141,7 +141,7 @@ class ToolGroup implements Component {
 
   invalidate() { this.view.invalidate(); }
 
-  render(width: number): string[] {
+  render(width: number): readonly string[] {
     let failed = 0;
     let pending = 0;
     let expanded = this.open;
@@ -215,6 +215,7 @@ export function installGrouping(tui: unknown, settings: Settings, options: Group
   const groups = new WeakMap<NativeTool, ToolGroup>();
   let unregisterProjection: (() => void) | undefined;
   let disposed = false;
+  let needsMouseLayout = false;
 
   const dispose = () => {
     if (disposed) return;
@@ -222,6 +223,7 @@ export function installGrouping(tui: unknown, settings: Settings, options: Group
     if (chat.render === render) {
       if (renderDescriptor) Object.defineProperty(chat, "render", renderDescriptor);
       else delete (chat as Partial<NativeContainer>).render;
+      resetNativeTranscriptLayout(chat);
     }
     if (chat.handleMouse === handleMouse) {
       if (mouseDescriptor) Object.defineProperty(chat, "handleMouse", mouseDescriptor);
@@ -271,15 +273,17 @@ export function installGrouping(tui: unknown, settings: Settings, options: Group
     if (children.length !== projected.children.length || children.some((child, index) => child !== projected.children[index])) {
       projected.children = children;
     }
-    // A suffix-only measurement does not repaint the parent. Clear old native
-    // hit heights so any pre-paint mouse event uses fresh child rendering.
-    (projected as unknown as { mouseLayout?: unknown }).mouseLayout = undefined;
   }
-  function render(width: number): string[] {
+  function paintProjection(width: number): readonly string[] {
+    const lines = projected.render(width);
+    needsMouseLayout = false;
+    return lines;
+  }
+  function render(width: number): readonly string[] {
     if (disposed) return originalRender.call(chat, width);
     try {
       refreshProjection();
-      return projected.render(width);
+      return paintProjection(width);
     } catch (error) {
       fail(error);
       return originalRender.call(chat, width);
@@ -287,7 +291,10 @@ export function installGrouping(tui: unknown, settings: Settings, options: Group
   }
   function handleMouse(event: TuiMouseEvent) {
     if (disposed) return originalMouse.call(chat, event);
-    try { return projected.handleMouse(event); }
+    try {
+      if (needsMouseLayout) paintProjection(event.width);
+      return projected.handleMouse(event);
+    }
     catch (error) {
       fail(error);
       return undefined;
@@ -298,7 +305,13 @@ export function installGrouping(tui: unknown, settings: Settings, options: Group
     Object.defineProperty(chat, "handleMouse", { configurable: true, writable: true, value: handleMouse });
     unregisterProjection = registerTranscriptProjection(chat, { view: projected, render, freshChildren: () => {
       if (disposed || projected.render !== Container.prototype.render) return undefined;
-      try { refreshProjection(); return projected.children; }
+      try {
+        refreshProjection();
+        // Suffix-only measurement does not paint the parent. Refresh hit heights
+        // if a mouse event arrives first, without discarding cached render output.
+        needsMouseLayout = true;
+        return projected.children;
+      }
       catch (error) { fail(error); return undefined; }
     } });
   } catch (error) { fail(error); }

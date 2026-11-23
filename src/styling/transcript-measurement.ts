@@ -1,10 +1,13 @@
 import { AssistantMessageComponent, SkillInvocationMessageComponent, ToolExecutionComponent, UserMessageComponent } from "@earendil-works/pi-coding-agent";
 import { type Component, Container, MouseRegion, type TUI, TuiAltScreen, VStack } from "@earendil-works/pi-tui";
 
-type LayoutChild = { component: Component; height: number };
-type MeasuredComponent = Component & {
+type NativeLayout = {
+  // Pi 1.6 retains readonly child output; Pi 1.4–1.5 stored only heights.
+  childLines?: { width: number; children: Component[]; parts: readonly (readonly string[])[]; lines: readonly string[] };
+  mouseLayout?: { width: number; children: { component: Component; height: number }[] };
+};
+type MeasuredComponent = Component & NativeLayout & {
   children?: Component[];
-  mouseLayout?: { width: number; children: LayoutChild[] };
   child?: Component;
   selfRenderContainer?: Component;
   selfRenderHeight?: number;
@@ -20,12 +23,19 @@ interface Projection {
 }
 interface Rows {
   height: number;
-  lines?: string[];
+  lines?: readonly string[];
   parent?: Rows;
   start: number;
   offsets?: Map<Component, number>;
 }
 const projections = new WeakMap<Component, Projection>();
+
+/** Tree edits must not leave a native mouse handler pointed at removed rows. */
+export function resetNativeTranscriptLayout(component: Container): void {
+  const layout = component as unknown as NativeLayout;
+  if ("childLines" in layout) layout.childLines = undefined;
+  if ("mouseLayout" in layout) layout.mouseLayout = undefined;
+}
 
 /** Grouping owns this registration; a foreign replacement never inherits its offsets. */
 export function registerTranscriptProjection(component: Component, projection: Projection): () => void {
@@ -34,7 +44,7 @@ export function registerTranscriptProjection(component: Component, projection: P
 }
 
 /** A preserving adapter may register only after verifying the renderer it wraps.
- * Refreshed mouseLayout alone cannot prove that returned rows retain native order.
+ * Refreshed native hit geometry alone cannot prove that rows retain native order.
  */
 export function isTranscriptRendererSupported(component: Component): boolean {
   const projection = projections.get(component);
@@ -105,8 +115,8 @@ export class TranscriptMeasurement {
     return (projection && component.render === projection.render ? projection.view : component) as MeasuredComponent;
   }
 
-  /** Capture coordinates immediately, before another width can replace native
-   * mouseLayout. Child line slices are materialized only when requested.
+  /** Capture coordinates immediately, before another width can replace the
+   * native layout cache. Child line slices are materialized only when requested.
    */
   private capture(component: Component, width: number, rows: Rows): Rows {
     let widths = this.measured.get(component);
@@ -117,43 +127,58 @@ export class TranscriptMeasurement {
     this.renderers.set(component, { render: component.render, projection: projections.get(component) });
     const view = this.view(component);
     if (!isTranscriptRendererSupported(component)) return rows;
-    let children: LayoutChild[] | undefined;
-    let start = 0;
+    const captureChild = (child: Component, start: number, height: number) => {
+      rows.offsets!.set(child, start);
+      this.capture(child, width, { parent: rows, start, height });
+    };
     if (view.constructor.name === "MouseRegion" && view.render === MouseRegion.prototype.render && view.child) {
-      children = [{ component: view.child, height: rows.height }];
+      rows.offsets = new Map();
+      captureChild(view.child, 0, rows.height);
     } else if (view.constructor.name === "ToolExecutionComponent" && view.toolDefinition?.renderShell === "self"
       && view.selfRenderContainer && view.imageComponents?.length === 0 && (view.selfRenderHeight ?? 0) > 0
       && rows.height === (view.selfRenderHeight ?? 0) + 1) {
       // Pi's self shell prepends one separator, then the unmodified container.
-      start = 1;
-      children = [{ component: view.selfRenderContainer, height: rows.height - 1 }];
-    } else {
-      const layout = view.mouseLayout;
+      rows.offsets = new Map();
+      captureChild(view.selfRenderContainer, 1, rows.height - 1);
+    } else if (Array.isArray(view.children)) {
       // Known preserving adapters may use the native layout; unknown renderers
       // cannot reuse it even after calling native rendering themselves.
-      if (layout?.width === width
-        && Array.isArray(layout.children) && Array.isArray(view.children) && layout.children.length === view.children.length
-        && layout.children.every((entry, index) => entry.component === view.children![index]
-          && Number.isInteger(entry.height) && entry.height >= 0)
-        && layout.children.reduce((sum, entry) => sum + entry.height, 0) === rows.height) children = layout.children;
-    }
-    if (children) {
-      rows.offsets = new Map();
-      for (const child of children) {
-        rows.offsets.set(child.component, start);
-        this.capture(child.component, width, { parent: rows, start, height: child.height });
-        start += child.height;
+      const children = view.children;
+      const current = view.childLines;
+      const legacy = view.mouseLayout;
+      const getHeight = current?.width === width && Array.isArray(current.children) && Array.isArray(current.parts)
+        && current.children.length === children.length && current.parts.length === children.length
+        && Array.isArray(current.lines) && current.lines.length === rows.height
+        ? (child: Component, index: number) => current.children[index] === child ? current.parts[index]?.length : undefined
+        : legacy?.width === width && Array.isArray(legacy.children) && legacy.children.length === children.length
+          ? (child: Component, index: number) => legacy.children[index]?.component === child ? legacy.children[index].height : undefined
+          : undefined;
+      if (getHeight) {
+        let total = 0;
+        for (let index = 0; index < children.length; index++) {
+          const height = getHeight(children[index], index);
+          if (height === undefined || !Number.isInteger(height) || height < 0) return rows;
+          total += height;
+        }
+        if (total !== rows.height) return rows;
+        rows.offsets = new Map();
+        let start = 0;
+        for (let index = 0; index < children.length; index++) {
+          const height = getHeight(children[index], index)!;
+          captureChild(children[index], start, height);
+          start += height;
+        }
       }
     }
     return rows;
   }
 
-  private lines(rows: Rows): string[] {
+  private lines(rows: Rows): readonly string[] {
     if (!rows.lines) rows.lines = rows.parent ? this.lines(rows.parent).slice(rows.start, rows.start + rows.height) : [];
     return rows.lines;
   }
 
-  render(component: Component, width: number): string[] {
+  render(component: Component, width: number): readonly string[] {
     let rows = this.measured.get(component)?.get(width);
     if (!rows) {
       const revision = this.revision;
@@ -185,7 +210,7 @@ const active = new WeakMap<object, TranscriptMeasurement>();
 // Its installed declarations define this exact synchronous instance protocol.
 const layoutNode = Symbol.for("@earendil-works/pi-tui/layout-node");
 type LayoutRoot = Component & { [layoutNode](): unknown };
-type FrameHost = { mode?: string; layoutRoot?: Component; doRender(): void };
+type FrameHost = { mode?: string; layoutRoot?: Component; contentChanged?: boolean; doRender(): void };
 interface Frame {
   root: LayoutRoot;
   node: LayoutRoot[typeof layoutNode];
@@ -194,7 +219,7 @@ interface Frame {
 }
 const frames = new WeakMap<object, Frame>();
 const rootHooks = new WeakMap<Component, LayoutRoot[typeof layoutNode]>();
-const frameOwners = new WeakMap<object, { render: FrameHost["doRender"]; release: () => void; references: number }>();
+const frameOwners = new WeakMap<object, { render: FrameHost["doRender"]; release: () => void; references: number; scrollObservers: number }>();
 const nativeNode = (VStack.prototype as unknown as LayoutRoot)[layoutNode];
 const nativeRender = (TuiAltScreen.prototype as unknown as FrameHost).doRender;
 
@@ -253,10 +278,10 @@ export function withTranscriptFrame<T>(owner: object, render: () => T): T {
   }
 }
 
-/** Ref-counted, guarded Pi 1.4 instance adapter; no prototype/host-file patch.
+/** Ref-counted, guarded instance adapter; no prototype or host-file patch.
  * A foreign doRender or layout-node owner retains the unoptimized native path.
  */
-export function retainTranscriptFrames(tui: TUI): () => void {
+export function retainTranscriptFrames(tui: TUI, { refreshOnScroll = false } = {}): () => void {
   const host = tui as unknown as FrameHost;
   let owner = frameOwners.get(tui);
   if (owner && host.doRender !== owner.render) return () => {};
@@ -264,7 +289,14 @@ export function retainTranscriptFrames(tui: TUI): () => void {
     const original = host.doRender;
     if (original !== nativeRender) return () => {};
     const descriptor = Object.getOwnPropertyDescriptor(host, "doRender");
-    const render = () => host.doRender === render ? withTranscriptFrame(tui, () => original.call(host)) : original.call(host);
+    const render = () => {
+      if (host.doRender !== render) return original.call(host);
+      // Pi 1.6 reuses dock and transcript output on viewport-only scrolls. A
+      // pending question reminder depends on scroll position and can also bind
+      // transcript styling during layout. Both must paint in the same frame.
+      if (owner?.scrollObservers && host.mode === "fullscreen" && host.contentChanged === false) host.contentChanged = true;
+      return withTranscriptFrame(tui, () => original.call(host));
+    };
     const release = () => {
       if (host.doRender === render) {
         if (descriptor) Object.defineProperty(host, "doRender", descriptor);
@@ -273,15 +305,17 @@ export function retainTranscriptFrames(tui: TUI): () => void {
     };
     try { Object.defineProperty(host, "doRender", { configurable: true, writable: true, value: render }); }
     catch { return () => {}; }
-    owner = { render, release, references: 0 };
+    owner = { render, release, references: 0, scrollObservers: 0 };
     frameOwners.set(tui, owner);
   }
   const retained = owner;
   retained.references++;
+  if (refreshOnScroll) retained.scrollObservers++;
   let released = false;
   return () => {
     if (released) return;
     released = true;
+    if (refreshOnScroll) retained.scrollObservers--;
     if (--retained.references) return;
     retained.release();
     if (frameOwners.get(tui) === retained) frameOwners.delete(tui);

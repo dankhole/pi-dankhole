@@ -84,14 +84,19 @@ function fixture({ pin = true, grouping = true, count = 60, reminder = true, pan
   const show = questionListVisibility(tui, [pending]);
   if (reminder) widgetsAbove.addChild({ invalidate() {}, render(width) { return show(width) ? ["Questions reminder"] : []; } });
   return { tui, chat, cards, pending, document, viewport, show, user, widgetsAbove, pinned,
-    frame() {
+    frame({ scrollOnly = false } = {}) {
       if (!native) return renderLayoutFrame(viewport.root, tui.terminal.columns, tui.terminal.rows, () => {});
-      tui.doRender();
+      if (scrollOnly) tui.doRender();
+      else tui.renderNow();
       return tui.currentLayout;
     },
     reset() { nativeRenders = 0; cardRenders = 0; metadataReads = 0; },
     counts() { return { nativeRenders, cardRenders, metadataReads }; },
-    dispose() { show.dispose(); pinned?.dispose(); disposePanels(); disposeGrouping(); for (const dispose of rendererDisposers) dispose(); },
+    dispose() {
+      if (native) tui.stopped = true;
+      show.dispose(); pinned?.dispose(); disposePanels(); disposeGrouping();
+      for (const dispose of rendererDisposers) dispose();
+    },
   };
 }
 
@@ -131,6 +136,27 @@ test("real fullscreen pin/question frames use one measured pass plus an uncached
       t.diagnostic(`pin=${pin}, grouping=${grouping}, panels=${panels}: 2 native/card passes per frame`);
     } finally { f.dispose(); }
   }
+});
+
+test("scroll-only frames refresh pending reminders and reuse native output again after disposal", () => {
+  const f = fixture({ pin: false, panels: true, native: true });
+  const hasReminder = frame => frame.lines.some(line => line.includes("Questions reminder"));
+  try {
+    assert.equal(hasReminder(f.frame()), false, "follow-end shows the pending question itself");
+    f.viewport.transcript.scrollToStart();
+    assert.equal(hasReminder(f.frame({ scrollOnly: true })), true, "scrolling the pending question offscreen shows the reminder");
+    f.viewport.transcript.scrollToEnd();
+    assert.equal(hasReminder(f.frame({ scrollOnly: true })), false, "scrolling back hides the reminder without another content update");
+    f.show.dispose();
+    f.widgetsAbove.clear();
+    f.frame();
+    f.reset();
+    f.viewport.transcript.scrollToStart();
+    assert.equal(hasReminder(f.frame({ scrollOnly: true })), false);
+    if (typeof f.tui.requestViewRender === "function") {
+      assert.equal(f.counts().nativeRenders, 0, "the host can reuse transcript output when the scroll observer is gone");
+    }
+  } finally { f.dispose(); }
 });
 
 test("real grouped frames retain live expansion and produce the same native output without sharing", () => {
@@ -211,12 +237,13 @@ test("real frame snapshots refresh streaming, replacements, live bounds and nati
         Object.assign(f.tui.terminal, { columns, rows });
         f.frame();
         const contentWidth = f.viewport.transcript.getContentWidth(columns);
-        assert.equal(f.document.mouseLayout.width, contentWidth,
+        const hitWidth = component => (component.childLines ?? component.mouseLayout)?.width;
+        assert.equal(hitWidth(f.document), contentWidth,
           "a repeated different-width predicate cannot replace the final native paint's mouse layout");
-        assert.equal(f.user.mouseLayout.width, contentWidth);
+        assert.equal(hitWidth(f.user), contentWidth);
         f.viewport.transcript.scrollToStart();
-        f.frame();
-        assert.equal(f.document.mouseLayout.width, contentWidth);
+        f.frame({ scrollOnly: true });
+        assert.equal(hitWidth(f.document), contentWidth);
         assert.equal(f.viewport.transcript.isFollowingEnd, false);
       }
     } finally { f.dispose(); }

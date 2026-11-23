@@ -35,7 +35,7 @@ interface ProseBinding {
   render: Component["render"];
   unregister: () => void;
   message: object;
-  lines: string[];
+  lines: readonly string[];
   width: number;
   targets: Map<number, ProseQuestion>;
 }
@@ -43,7 +43,7 @@ interface ProseBinding {
 // Native Markdown exposes no source-map API. Recognize only a unique complete rendered
 // standalone label/text sequence within an entry-identified assistant message. Ambiguous
 // markdown (quotes, repeated examples, transforms) keeps the reminder, never guesses.
-function proseRows(lines: string[], id: number, question: string): number[] | undefined {
+function proseRows(lines: readonly string[], id: number, question: string): number[] | undefined {
   const prefix = `Q${id}:`;
   const expected = prefix + question.replace(/\s/g, "");
   const matches: number[][] = [];
@@ -65,7 +65,7 @@ function proseRows(lines: string[], id: number, question: string): number[] | un
 
 // Only extend a proven question target over an exact, adjacent choice block. Native
 // Markdown removes list markers and emphasis; no wording or choices are inferred here.
-function proseChoiceRows(lines: string[], after: number, choices: string[]): number[] {
+function proseChoiceRows(lines: readonly string[], after: number, choices: string[]): number[] {
   const rows: number[] = [];
   let cursor = after + 1;
   for (const choice of choices) {
@@ -87,7 +87,7 @@ function proseChoiceRows(lines: string[], after: number, choices: string[]): num
   return rows;
 }
 
-function proseTargets(lines: string[], questions: ProseQuestion[]): Map<number, ProseQuestion> {
+function proseTargets(lines: readonly string[], questions: ProseQuestion[]): Map<number, ProseQuestion> {
   const targets = new Map<number, ProseQuestion>();
   const ambiguous = new Set<number>();
   for (const question of questions) {
@@ -149,7 +149,7 @@ export function questionListVisibility(tui: TUI, pending: readonly PendingIdenti
   theme?: () => Theme) {
   let measuring = false;
   let disposed = false;
-  const releaseFrames = retainTranscriptFrames(tui);
+  const releaseFrames = retainTranscriptFrames(tui, { refreshOnScroll: true });
   const bindings = new Map<Component, ProseBinding>();
   const contested = new WeakSet<Component>();
   const removeBinding = (component: Component) => {
@@ -170,7 +170,7 @@ export function questionListVisibility(tui: TUI, pending: readonly PendingIdenti
   };
   const clearBindings = () => { for (const component of bindings.keys()) removeBinding(component); };
   const fallback = () => { clearBindings(); return true; };
-  const bindProse = (component: Component, source: ProseQuestionSource, lines: string[], width: number, targets: Map<number, ProseQuestion>) => {
+  const bindProse = (component: Component, source: ProseQuestionSource, lines: readonly string[], width: number, targets: Map<number, ProseQuestion>) => {
     if (!openProse || !targets.size || contested.has(component)) return false;
     let binding = bindings.get(component);
     if (binding && (component.handleMouse !== binding.handler || component.render !== binding.render)) {

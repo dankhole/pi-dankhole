@@ -186,8 +186,8 @@ export class ConversationViewer implements Component, Focusable {
   /** Only the current history is strongly retained, with prefix line offsets. */
   private layoutBlocks: MessageBlock[] = [];
   private layoutEnds: number[] = [];
-  private contentLines: string[] = [];
-  private historyLength = 0;
+  // Published to ScrollView: never mutate a returned render snapshot.
+  private contentLines: readonly string[] = [];
   private activityLine: string | undefined;
   private layoutWidth = 0;
   private layoutMode: ViewerMarkdownMode | undefined;
@@ -616,7 +616,7 @@ export class ConversationViewer implements Component, Focusable {
   }
 
   /** Render `text` as Markdown, reusing this message's component instance. */
-  private markdownLines(msg: AgentSession["messages"][number], text: string, width: number, dim: boolean): string[] {
+  private markdownLines(msg: AgentSession["messages"][number], text: string, width: number, dim: boolean): readonly string[] {
     let entry = this.markdownCache.get(msg);
     if (!entry || entry.dim !== dim) {
       entry = {
@@ -702,7 +702,6 @@ export class ConversationViewer implements Component, Focusable {
     this.layoutBlocks = [];
     this.layoutEnds = [];
     this.contentLines = [];
-    this.historyLength = 0;
     this.activityLine = undefined;
     this.layoutWidth = 0;
     this.layoutMode = undefined;
@@ -837,7 +836,7 @@ export class ConversationViewer implements Component, Focusable {
     return lines.map(line => truncateToWidth(line, width));
   }
 
-  private buildContentLines(width: number): string[] {
+  private buildContentLines(width: number): readonly string[] {
     if (width <= 0) return [];
     this.refreshAppearance();
     const messages = this.session.messages;
@@ -863,40 +862,36 @@ export class ConversationViewer implements Component, Focusable {
     }
 
     const historyChanged = dimensionsChanged || changedFrom < messages.length || previousLength !== messages.length;
-    if (historyChanged || this.contentLines.length === 0) {
+    // Activity can change without a message event; retain its own change check.
+    const activityLine = messages.length > 0 && this.record.status === "running" && this.activity
+      ? truncateToWidth(this.theme.fg("accent", "▍ ") + this.theme.fg("dim",
+        describeActivity(this.activity.activeTools, this.activity.responseText)), width)
+      : undefined;
+    if (historyChanged || activityLine !== this.activityLine) {
       changedFrom = Math.min(changedFrom, messages.length);
+      // On activity-only changes the prefix is the full history, excluding the old activity.
       const prefixEnd = changedFrom > 0 ? this.layoutEnds[changedFrom - 1] : 0;
-      this.contentLines.length = prefixEnd;
+      const lines = this.contentLines.slice(0, prefixEnd);
       for (let i = changedFrom; i < messages.length; i++) {
         const block = this.layoutBlocks[i];
         if (block.lines.length > 0) {
-          if (this.contentLines.length > 0) this.contentLines.push(truncateToWidth(this.theme.fg("dim", "───"), width));
+          if (lines.length > 0) lines.push(truncateToWidth(this.theme.fg("dim", "───"), width));
           // Avoid spread argument limits on uncapped assistant/user history.
-          for (const line of block.lines) this.contentLines.push(line);
+          for (const line of block.lines) lines.push(line);
         }
-        this.layoutEnds[i] = this.contentLines.length;
+        this.layoutEnds[i] = lines.length;
       }
-      this.historyLength = this.contentLines.length;
-      this.activityLine = undefined;
       if (messages.length === 0) {
-        this.contentLines.push(truncateToWidth(this.theme.fg("dim", "(waiting for first message...)"), width));
+        lines.push(truncateToWidth(this.theme.fg("dim", "(waiting for first message...)"), width));
       }
+      if (activityLine !== undefined) lines.push("", activityLine);
+      this.activityLine = activityLine;
+      this.contentLines = lines;
     }
     // Bound strong references to the current history, even after compaction or
     // same-length branch replacement. Width/mode variants never accumulate.
     this.layoutBlocks.length = messages.length;
     this.layoutEnds.length = messages.length;
-
-    // Activity can change without a message event; never cache it with history.
-    const activityLine = messages.length > 0 && this.record.status === "running" && this.activity
-      ? truncateToWidth(this.theme.fg("accent", "▍ ") + this.theme.fg("dim",
-        describeActivity(this.activity.activeTools, this.activity.responseText)), width)
-      : undefined;
-    if (activityLine !== this.activityLine) {
-      this.contentLines.length = this.historyLength;
-      if (activityLine !== undefined) this.contentLines.push("", activityLine);
-      this.activityLine = activityLine;
-    }
     return this.contentLines;
   }
 }

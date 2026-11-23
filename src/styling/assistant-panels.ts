@@ -1,7 +1,7 @@
 import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import { type Component, Container, type DefaultTextStyle, Markdown, type MarkdownTheme, MouseRegion, Spacer, Text, visibleWidth } from "@earendil-works/pi-tui";
 import { assistantBackground, type ConversationTone, conversationProse, userBackground } from "./palette.ts";
-import { isTranscriptRendererSupported, registerTranscriptRenderer } from "./transcript-measurement.ts";
+import { isTranscriptRendererSupported, registerTranscriptRenderer, resetNativeTranscriptLayout } from "./transcript-measurement.ts";
 
 interface Tree extends Component { children: Component[] }
 interface Assistant extends Tree {
@@ -135,11 +135,11 @@ export function installAssistantPanels(tui: unknown, options: AssistantPanelOpti
   type OwnedSpacer = { container: Container; children: Component[]; anchor: Component; spacer: Spacer };
   const bottoms = new Map<Assistant, OwnedSpacer>();
   const gaps = new Map<Assistant, OwnedSpacer>();
-  // Native Container caches rendered child heights. Clear instance caches after
-  // tree edits so pre-repaint mouse events use its native height fallback too.
+  // Clear native hit geometry after tree edits so mouse events before repaint
+  // use current child heights.
   const resetMouseLayout = (assistant: Assistant, container: Container) => {
     for (const component of [container, assistant, document.children[2], document]) {
-      if (isTree(component)) (component as unknown as { mouseLayout?: unknown }).mouseLayout = undefined;
+      if (component instanceof Container) resetNativeTranscriptLayout(component);
     }
   };
   const removeSpacer = (assistant: Assistant, owners: Map<Assistant, OwnedSpacer>) => {
@@ -290,7 +290,7 @@ export function installAssistantPanels(tui: unknown, options: AssistantPanelOpti
     try { sync(); return true; }
     catch { warn(); dispose(); return false; }
   };
-  function render(width: number): string[] {
+  function render(width: number): readonly string[] {
     prepare();
     return original.call(document, width);
   }
@@ -298,7 +298,7 @@ export function installAssistantPanels(tui: unknown, options: AssistantPanelOpti
     Object.defineProperty(document, "render", { configurable: true, writable: true, value: render });
     sync();
     // This wrapper reconciles native children, then returns original rows unchanged.
-    // Never certify a foreign renderer merely because it refreshes mouseLayout.
+    // Never certify a foreign renderer merely because it refreshes native hit geometry.
     if (preservesCoordinates && document.render === render) unregisterRenderer = registerTranscriptRenderer(document, render, () => {
       // Suffix measurement may skip document painting, never reconciliation.
       // Only the exact native concatenator proves these freshly patched children

@@ -42,8 +42,8 @@ function setup(messages: Message[], theme: Theme = plainTheme, activity?: AgentA
     setMode: (next: ViewerMarkdownMode) => { mode = next; } };
 }
 
-function content(viewer: ConversationViewer, width = 76): string[] {
-  return (viewer as unknown as { buildContentLines(width: number): string[] }).buildContentLines(width);
+function content(viewer: ConversationViewer, width = 76): readonly string[] {
+  return (viewer as unknown as { buildContentLines(width: number): readonly string[] }).buildContentLines(width);
 }
 function text(viewer: ConversationViewer): string { return content(viewer).map(line => stripTerminalSequences(line).trimEnd()).join("\n"); }
 
@@ -57,7 +57,7 @@ describe("ConversationViewer cached history correctness", () => {
     const messages: Message[] = [user, response, { role: "toolResult", content: [resultText] }, bash];
     const { viewer } = setup(messages);
     try {
-      const first = content(viewer);
+      const first = Object.freeze(content(viewer));
       expect(content(viewer)).toBe(first);
       user.content = "replaced user";
       responseText.text = "# Replaced";
@@ -68,7 +68,10 @@ describe("ConversationViewer cached history correctness", () => {
       bash.output = "new output";
       const fresh = setup(messages);
       try {
-        expect(content(viewer)).toEqual(content(fresh.viewer));
+        const updated = content(viewer);
+        expect(updated).not.toBe(first);
+        expect(updated).toEqual(content(fresh.viewer));
+        expect(content(viewer)).toBe(updated);
         expect(text(viewer)).toContain("[Tool: read]");
         toolCall.name = "grep";
         expect(text(viewer)).toContain("[Tool: grep]");
@@ -102,8 +105,10 @@ describe("ConversationViewer cached history correctness", () => {
     const activity: AgentActivity = { activeTools: new Map(), responseText: "first activity", toolUses: 0, turnCount: 1 };
     const h = setup([assistant("Stable response")], plainTheme, activity);
     try {
-      expect(text(h.viewer)).toContain("first activity");
+      const first = Object.freeze(content(h.viewer));
+      expect(first.join("\n")).toContain("first activity");
       activity.responseText = "later activity";
+      expect(content(h.viewer)).not.toBe(first);
       expect(text(h.viewer)).toContain("later activity");
       activity.activeTools.set("read-1", "read file.ts");
       expect(text(h.viewer)).toContain("read file.ts");
@@ -181,7 +186,7 @@ describe("ConversationViewer cached history correctness", () => {
     h.viewer.render(80);
     h.viewer.dispose();
     h.viewer.dispose();
-    const internals = h.viewer as unknown as { layoutBlocks: unknown[]; layoutEnds: unknown[]; contentLines: string[] };
+    const internals = h.viewer as unknown as { layoutBlocks: unknown[]; layoutEnds: unknown[]; contentLines: readonly string[] };
     expect(internals.layoutBlocks).toHaveLength(0);
     expect(internals.layoutEnds).toHaveLength(0);
     expect(internals.contentLines).toHaveLength(0);
