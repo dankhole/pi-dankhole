@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import type { AgentSession, AgentSessionEventListener } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, type TUI, visibleWidth } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -147,7 +148,7 @@ describe("ConversationViewer cached history correctness", () => {
       expect(content(h.viewer)).toEqual(dark);
       for (const appearance of ["light", "dark"]) {
         for (const colorMode of ["256", "truecolor"]) {
-          themes.setThemeInstance(themes.loadThemeFromPath(new URL(`./${appearance}.json`, themeUrl).pathname, colorMode));
+          themes.setThemeInstance(themes.loadThemeFromPath(fileURLToPath(new URL(`./${appearance}.json`, themeUrl)), colorMode));
           expect(themes.theme).toBe(proxy);
           // Deliberately no invalidate() between native theme swaps.
           const fresh = setup(h.state.messages, proxy);

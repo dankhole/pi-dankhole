@@ -206,7 +206,7 @@ describe("toolDescriptionMode", () => {
   });
 
   it("the shipped example renders identically to the full description", async () => {
-    const example = readFileSync(EXAMPLE_TEMPLATE, "utf-8");
+    const example = readFileSync(EXAMPLE_TEMPLATE, "utf-8").replace(/\r?\n/g, "\r\n");
     const custom = setup({ toolDescriptionMode: "custom" }, () => {
       writeFileSync(join(tmpDir, ".pi", "agent-tool-description.md"), example);
     }).get("Agent").description;

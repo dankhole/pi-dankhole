@@ -38,7 +38,8 @@
  * The same `runPrintMode()` covers plain workers with different flat launch
  * configurations. See `tests/workers/subagents-print-mode-e2e.test.ts` for usage.
  */
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -248,6 +249,11 @@ function isLive(options: RunPrintModeOptions): boolean {
   return Boolean(options.live) || /^(1|true|yes)$/i.test(process.env.PI_E2E_LIVE ?? "");
 }
 
+/** A detached git worktree prune can briefly keep the removed cwd busy on Windows. */
+export async function removePrintModeDir(dir: string): Promise<void> {
+  await rm(dir, { recursive: true, force: true, maxRetries: 5 });
+}
+
 export async function runPrintMode(options: RunPrintModeOptions): Promise<PrintModeRun> {
   const live = isLive(options);
   const isolateGlobals = options.isolateGlobals ?? !live;
@@ -422,9 +428,9 @@ export async function runPrintMode(options: RunPrintModeOptions): Promise<PrintM
       else process.env.PI_CODING_AGENT_DIR = prevAgentDir;
       if (prevHome == null) delete process.env.HOME;
       else process.env.HOME = prevHome;
-      if (hermeticDir) rmSync(hermeticDir, { recursive: true, force: true });
     }
-    if (ownsCwd) rmSync(cwd, { recursive: true, force: true });
+    if (hermeticDir) await removePrintModeDir(hermeticDir);
+    if (ownsCwd) await removePrintModeDir(cwd);
   };
 
   // --- drive the turn under a wall-clock guard ---

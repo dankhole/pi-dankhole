@@ -10,6 +10,10 @@ import { SUBAGENT_TOOL_NAMES } from "../../src/workers/tool-names.js";
 import { fauxModelBackend } from "./helpers/faux-model-backend.js";
 import { registerFauxProvider } from "./helpers/pi-ai.js";
 
+// The first child cold-loads the real worker extension; this can exceed Vitest's
+// 5s default under parallel Windows load, before the nested-call probe runs.
+vi.setConfig({ testTimeout: 15_000 });
+
 const ENTRY = fileURLToPath(new URL("../../src/workers/index.ts", import.meta.url));
 const MANAGER_KEY = Symbol.for("pi-subagents:manager");
 const globals = globalThis as typeof globalThis & Record<symbol, unknown>;

@@ -1223,7 +1223,7 @@ Terse command-style prompts produce shallow, generic work.
     ]) {
       try {
         if (!existsSync(path)) continue;
-        const text = readFileSync(path, "utf-8").trim();
+        const text = readFileSync(path, "utf-8").replace(/\r\n/g, "\n").trim();
         if (text) return text.replace(/\{\{(\w+)\}\}/g, (raw, name: string) => {
           if (name === "isolationGuideline") return isolationGuideline;
           if (name === "agentDir") return getAgentDir();

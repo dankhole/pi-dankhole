@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,6 +14,7 @@ vi.mock("node:os", async (importOriginal) => {
 });
 
 import { resolveMemoryDir } from "../../src/workers/memory.js";
+import { linkFixtureDirectory } from "./fs-link-fixtures.js";
 
 describe("resolveMemoryDir user-scope legacy fallback", () => {
   let tmpDir: string;
@@ -64,7 +65,7 @@ describe("resolveMemoryDir user-scope legacy fallback", () => {
     const target = join(tmpDir, "elsewhere");
     mkdirSync(target, { recursive: true });
     mkdirSync(join(fakeHome, ".pi", "agent-memory"), { recursive: true });
-    symlinkSync(target, join(fakeHome, ".pi", "agent-memory", "chronicler"));
+    linkFixtureDirectory(target, join(fakeHome, ".pi", "agent-memory", "chronicler"));
 
     const dir = resolveMemoryDir("chronicler", "user", "/workspace");
     expect(dir).toBe(join(agentDir, "agent-memory", "chronicler"));

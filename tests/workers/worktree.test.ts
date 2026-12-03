@@ -410,8 +410,10 @@ describe("cleanupWorktree — failure path", () => {
     // manager's settle path and take the whole record down with it.
     const wt = (await createWorktree(pi, repoDir, "corrupt"))!;
     writeFileSync(join(wt.path, "work.txt"), "agent output");
-    // Break the worktree's link back to the repo.
-    writeFileSync(join(wt.path, ".git"), "gitdir: /nonexistent/path/that/is/not/a/repo");
+    // Replace the gitfile instead of overwriting it: Git marks it hidden on Windows.
+    const gitFile = join(wt.path, ".git");
+    rmSync(gitFile);
+    writeFileSync(gitFile, `gitdir: ${join(wt.path, "nonexistent-git-dir")}`);
 
     const result = await cleanupWorktree(pi, repoDir, wt, "corrupted agent");
 

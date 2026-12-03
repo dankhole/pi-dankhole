@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,6 +14,7 @@ vi.mock("node:os", async (importOriginal) => {
 });
 
 import { buildMemoryBlock, buildReadOnlyMemoryBlock, ensureMemoryDir, isSymlink, isUnsafeName, readMemoryIndex, resolveMemoryDir, safeReadFile } from "../../src/workers/memory.js";
+import { linkFixtureDirectory, linkFixtureFile } from "./fs-link-fixtures.js";
 
 describe("memory", () => {
   let tmpDir: string;
@@ -34,12 +35,12 @@ describe("memory", () => {
   describe("resolveMemoryDir", () => {
     it("resolves project scope to .pi/agent-memory/<name>", () => {
       const dir = resolveMemoryDir("auditor", "project", "/workspace");
-      expect(dir).toBe("/workspace/.pi/agent-memory/auditor");
+      expect(dir).toBe(join("/workspace", ".pi", "agent-memory", "auditor"));
     });
 
     it("resolves local scope to .pi/agent-memory-local/<name>", () => {
       const dir = resolveMemoryDir("auditor", "local", "/workspace");
-      expect(dir).toBe("/workspace/.pi/agent-memory-local/auditor");
+      expect(dir).toBe(join("/workspace", ".pi", "agent-memory-local", "auditor"));
     });
 
     it("resolves user scope under the agent dir (honors PI_CODING_AGENT_DIR)", () => {
@@ -142,7 +143,7 @@ describe("memory", () => {
       const realDir = join(tmpDir, "real-dir");
       const linkDir = join(tmpDir, "symlink-dir");
       mkdirSync(realDir, { recursive: true });
-      symlinkSync(realDir, linkDir);
+      linkFixtureDirectory(realDir, linkDir);
       expect(() => ensureMemoryDir(linkDir)).toThrow("symlinked memory directory");
     });
   });
@@ -154,11 +155,11 @@ describe("memory", () => {
       expect(isSymlink(file)).toBe(false);
     });
 
-    it("returns true for symlink", () => {
-      const file = join(tmpDir, "real.txt");
-      const link = join(tmpDir, "link.txt");
-      writeFileSync(file, "content");
-      symlinkSync(file, link);
+    it("returns true for a linked directory", () => {
+      const dir = join(tmpDir, "real-dir");
+      const link = join(tmpDir, "link-dir");
+      mkdirSync(dir);
+      linkFixtureDirectory(dir, link);
       expect(isSymlink(link)).toBe(true);
     });
 
@@ -174,11 +175,11 @@ describe("memory", () => {
       expect(safeReadFile(file)).toBe("hello");
     });
 
-    it("rejects symlinked files", () => {
+    it("rejects symlinked files", (context) => {
       const file = join(tmpDir, "real.txt");
       const link = join(tmpDir, "link.txt");
       writeFileSync(file, "secret");
-      symlinkSync(file, link);
+      linkFixtureFile(file, link, context);
       expect(safeReadFile(link)).toBeUndefined();
     });
 
@@ -204,16 +205,16 @@ describe("memory", () => {
       const linkDir = join(tmpDir, "link-mem");
       mkdirSync(realDir, { recursive: true });
       writeFileSync(join(realDir, "MEMORY.md"), "# Secret");
-      symlinkSync(realDir, linkDir);
+      linkFixtureDirectory(realDir, linkDir);
       expect(readMemoryIndex(linkDir)).toBeUndefined();
     });
 
-    it("rejects symlinked MEMORY.md file", () => {
+    it("rejects symlinked MEMORY.md file", (context) => {
       const realFile = join(tmpDir, "secret.md");
       writeFileSync(realFile, "# Secret");
       const memDir = join(tmpDir, "mem-dir");
       mkdirSync(memDir);
-      symlinkSync(realFile, join(memDir, "MEMORY.md"));
+      linkFixtureFile(realFile, join(memDir, "MEMORY.md"), context);
       expect(readMemoryIndex(memDir)).toBeUndefined();
     });
 
@@ -231,7 +232,7 @@ describe("memory", () => {
     it("builds memory block with no existing MEMORY.md", () => {
       const block = buildMemoryBlock("test-agent", "project", tmpDir);
       expect(block).toContain("Agent Memory");
-      expect(block).toContain("agent-memory/test-agent");
+      expect(block).toContain(join("agent-memory", "test-agent"));
       expect(block).toContain("No MEMORY.md exists yet");
       expect(block).toContain("Memory Instructions");
     });
@@ -260,7 +261,7 @@ describe("memory", () => {
 
     it("uses correct directory for local scope", () => {
       const block = buildMemoryBlock("test-agent", "local", tmpDir);
-      expect(block).toContain("agent-memory-local/test-agent");
+      expect(block).toContain(join("agent-memory-local", "test-agent"));
     });
 
     it("uses correct directory for user scope", () => {
@@ -334,7 +335,7 @@ describe("memory", () => {
       writeFileSync(join(realDir, "MEMORY.md"), "# Secret");
       const linkDir = join(tmpDir, ".pi", "agent-memory", "linked-agent");
       mkdirSync(join(tmpDir, ".pi", "agent-memory"), { recursive: true });
-      symlinkSync(realDir, linkDir);
+      linkFixtureDirectory(realDir, linkDir);
       // Should not read through the symlink
       const block = buildReadOnlyMemoryBlock("linked-agent", "project", tmpDir);
       expect(block).toContain("No memory is available yet");

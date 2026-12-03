@@ -34,7 +34,9 @@ afterEach(async () => {
   else Reflect.set(globalThis, managerKey, priorManager);
   process.chdir(priorCwd);
   vi.unstubAllEnvs();
-  await rm(scratch, { recursive: true, force: true });
+  // Worker shutdown launches a detached git prune. Windows keeps its cwd
+  // locked until git exits, even after the extension's handler has resolved.
+  await rm(scratch, { recursive: true, force: true, maxRetries: 10 });
 });
 
 async function loadPackage() {

@@ -1,8 +1,9 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { preloadSkills } from "../../src/workers/skill-loader.js";
+import { linkFixtureDirectory, linkFixtureFile } from "./fs-link-fixtures.js";
 
 describe("preloadSkills", () => {
   let tmpDir: string;
@@ -184,11 +185,11 @@ describe("preloadSkills", () => {
     expect(result[1].content).toBe("Good content");
   });
 
-  it("rejects symlinked flat .md files", () => {
+  it("rejects symlinked flat .md files", (context) => {
     mkdirSync(projectRoot(), { recursive: true });
     const secret = join(tmpDir, "secret.md");
     writeFileSync(secret, "TOP SECRET");
-    symlinkSync(secret, join(projectRoot(), "evil.md"));
+    linkFixtureFile(secret, join(projectRoot(), "evil.md"), context);
     const result = preloadSkills(["evil"], tmpDir);
     expect(result[0].content).toContain("not found");
     expect(result[0].content).not.toContain("TOP SECRET");
@@ -199,7 +200,7 @@ describe("preloadSkills", () => {
     const realDir = join(tmpDir, "real-skill");
     mkdirSync(realDir, { recursive: true });
     writeFileSync(join(realDir, "SKILL.md"), "TOP SECRET");
-    symlinkSync(realDir, join(projectRoot(), "evil-dir"));
+    linkFixtureDirectory(realDir, join(projectRoot(), "evil-dir"));
     const result = preloadSkills(["evil-dir"], tmpDir);
     expect(result[0].content).toContain("not found");
     expect(result[0].content).not.toContain("TOP SECRET");
@@ -213,7 +214,7 @@ describe("preloadSkills", () => {
     mkdirSync(join(realRoot, "leaked-dir"), { recursive: true });
     writeFileSync(join(realRoot, "leaked-dir", "SKILL.md"), "TOP SECRET DIR");
     mkdirSync(join(tmpDir, ".pi"), { recursive: true });
-    symlinkSync(realRoot, projectRoot());
+    linkFixtureDirectory(realRoot, projectRoot());
 
     const flatResult = preloadSkills(["leaked-flat"], tmpDir)[0].content;
     expect(flatResult).toContain("not found");
@@ -224,12 +225,12 @@ describe("preloadSkills", () => {
     expect(dirResult).not.toContain("TOP SECRET");
   });
 
-  it("rejects symlinked SKILL.md inside a real skill directory", () => {
+  it("rejects symlinked SKILL.md inside a real skill directory", (context) => {
     const skillDir = join(projectRoot(), "evil-inner");
     mkdirSync(skillDir, { recursive: true });
     const secret = join(tmpDir, "secret.md");
     writeFileSync(secret, "TOP SECRET");
-    symlinkSync(secret, join(skillDir, "SKILL.md"));
+    linkFixtureFile(secret, join(skillDir, "SKILL.md"), context);
     const result = preloadSkills(["evil-inner"], tmpDir);
     expect(result[0].content).toContain("not found");
     expect(result[0].content).not.toContain("TOP SECRET");

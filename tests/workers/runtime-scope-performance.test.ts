@@ -1,13 +1,16 @@
+import { join, resolve, sep } from "node:path";
 import type { AgentSession, DefaultResourceLoader } from "@earendil-works/pi-coding-agent";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { readManifest } = vi.hoisted(() => ({ readManifest: vi.fn() }));
 vi.mock("node:fs", async importOriginal => {
   const actual = await importOriginal<typeof import("node:fs")>();
+  const { resolve, sep } = await import("node:path");
+  const prefix = resolve("scope-fixture") + sep;
   return {
     ...actual,
     readFileSync: (...args: Parameters<typeof actual.readFileSync>) =>
-      typeof args[0] === "string" && args[0].startsWith("/scope-fixture/")
+      typeof args[0] === "string" && args[0].startsWith(prefix)
         ? readManifest(args[0])
         : actual.readFileSync(...args),
   };
@@ -15,10 +18,14 @@ vi.mock("node:fs", async importOriginal => {
 
 import { installExtensionToolScope } from "../../src/workers/agent-runner.js";
 
+const fixture = resolve("scope-fixture") + sep;
+const ownerManifest = join(fixture, "owner", "package.json");
+const unrelatedEntry = join(fixture, "unrelated", "index.ts");
+
 function scopeHarness() {
   const manifests = new Map([
-    ["/scope-fixture/owner/package.json", JSON.stringify({ name: "@test/owner", pi: { extensions: ["./index.ts"] } })],
-    ["/scope-fixture/unrelated/package.json", JSON.stringify({ name: "unrelated", pi: { extensions: ["./index.ts"] } })],
+    [ownerManifest, JSON.stringify({ name: "@test/owner", pi: { extensions: ["./index.ts"] } })],
+    [join(fixture, "unrelated", "package.json"), JSON.stringify({ name: "unrelated", pi: { extensions: ["./index.ts"] } })],
   ]);
   readManifest.mockImplementation((path: string) => {
     const manifest = manifests.get(path);
@@ -26,8 +33,8 @@ function scopeHarness() {
     return manifest;
   });
   let extensions = [
-    { path: "/scope-fixture/owner/index.ts", tools: new Map([["probe", {}]]) },
-    { path: "/scope-fixture/unrelated/index.ts", tools: new Map([["other", {}]]) },
+    { path: join(fixture, "owner", "index.ts"), tools: new Map([["probe", {}]]) },
+    { path: unrelatedEntry, tools: new Map([["other", {}]]) },
   ];
   const toolNames = ["read"];
   const disallowedSet = new Set<string>();
@@ -86,16 +93,16 @@ describe("requested-name scope checks", () => {
   it("reads only current owners and rechecks their manifests without caching", async () => {
     const h = scopeHarness();
     expect(h.gate.allows("probe")).toBe(true);
-    expect(readManifest.mock.calls.map(([path]) => path)).toEqual(["/scope-fixture/owner/package.json"]);
+    expect(readManifest.mock.calls.map(([path]) => path)).toEqual([ownerManifest]);
     // Change just the package alias; the path-derived name stays 'owner'.
     h.extNames.clear();
     h.extNames.add("renamed");
-    h.manifests.set("/scope-fixture/owner/package.json", JSON.stringify({ name: "renamed", pi: { extensions: ["./index.ts"] } }));
+    h.manifests.set(ownerManifest, JSON.stringify({ name: "renamed", pi: { extensions: ["./index.ts"] } }));
     expect(h.gate.allows("probe")).toBe(true);
-    h.manifests.set("/scope-fixture/owner/package.json", JSON.stringify({ name: "different", pi: { extensions: ["./index.ts"] } }));
+    h.manifests.set(ownerManifest, JSON.stringify({ name: "different", pi: { extensions: ["./index.ts"] } }));
     expect(h.gate.allows("probe")).toBe(false);
     expect(await h.direct("probe")).toMatchObject({ block: true });
-    expect(readManifest.mock.calls.every(([path]) => path === "/scope-fixture/owner/package.json")).toBe(true);
+    expect(readManifest.mock.calls.every(([path]) => path === ownerManifest)).toBe(true);
   });
 
   it("observes late maps, replacement owners, and changed narrowing on every call", async () => {
@@ -108,7 +115,7 @@ describe("requested-name scope checks", () => {
     expect(h.gate.allows("late")).toBe(true);
     h.narrowing.get("owner")!.delete("late");
     expect(await h.direct("late")).toMatchObject({ block: true });
-    h.replaceExtensions([{ path: "/scope-fixture/unrelated/index.ts", tools: new Map([["probe", {}]]) }]);
+    h.replaceExtensions([{ path: unrelatedEntry, tools: new Map([["probe", {}]]) }]);
     expect(h.gate.allows("probe")).toBe(false);
     h.extNames.add("unrelated");
     expect(h.gate.allows("probe")).toBe(true);
