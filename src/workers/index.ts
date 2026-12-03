@@ -852,7 +852,11 @@ export default function (pi: ExtensionAPI) {
   let widgetMode: WidgetMode = "background";
   function getWidgetMode(): WidgetMode { return widgetMode; }
   const widget = new AgentWidget(manager, agentActivity, getWidgetMode, isShowCostEnabled, isShowModelEnabled, isSectionColorsEnabled);
-  function setWidgetMode(m: WidgetMode): void { widgetMode = m; widget.update(); }
+  function setWidgetMode(m: WidgetMode): void {
+    widgetMode = m;
+    if (m !== "off") setFleetViewEnabled(false);
+    widget.update();
+  }
 
   /**
    * Foreground `Agent` calls whose run can be handed to the background, by
@@ -955,9 +959,13 @@ export default function (pi: ExtensionAPI) {
   const fleet = new FleetList(manager, agentActivity, isShowCostEnabled, getViewerMarkdown,
     (mode) => chooseViewerMarkdown(mode, currentCtx as unknown as ExtensionCommandContext | undefined),
     getFullscreenScrollbar, backgroundActionFor);
-  let fleetViewEnabled = true;
+  let fleetViewEnabled = false;
   function isFleetViewEnabled(): boolean { return fleetViewEnabled; }
-  function setFleetViewEnabled(b: boolean): void { fleetViewEnabled = b; fleet.setEnabled(b); }
+  function setFleetViewEnabled(b: boolean): void {
+    fleetViewEnabled = b;
+    fleet.setEnabled(b);
+    if (b && widgetMode !== "off") { widgetMode = "off"; widget.update(); }
+  }
 
   // What an unqualified spawn means. Defaults to background.
   let backgroundByDefault = true;

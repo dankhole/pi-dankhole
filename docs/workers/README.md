@@ -172,12 +172,14 @@ Global defaults live in `<agentDir>/subagents.json` (normally `~/.pi/agent/subag
 | `worktreeIsolation` | `true` | Allow automatic worktrees |
 | `toolDescriptionMode` | `"full"` | `full`, `compact`, or `custom` tool instructions |
 | `widgetMode` | `"background"` | `all`, `background`, or `off` |
-| `fleetView` | `true` | Show the navigable worker list |
+| `fleetView` | `false` | Show the navigable worker list instead of the widget |
 | `reportUsage` | `false` | Include worker spend in parent totals |
 | `showCost` | `false` | Show estimated cost |
 | `showModel` | `false` | Show model and thinking in the widget |
 | `sectionColors` | `false` | Theme-color goal/model/thinking fields |
 | `viewerMarkdown` | `"assistant"` | `off`, `assistant`, or `all` |
+
+The widget and FleetView are mutually exclusive. Enabling either disables the other; if legacy settings enable both, `widgetMode` takes precedence.
 
 Foreground resume reuses an existing session and is outside the blocking-spawn pool. Handing a foreground worker to the background does not suspend work if the background pool is full.
 
