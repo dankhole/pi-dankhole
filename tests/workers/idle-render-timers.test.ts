@@ -50,9 +50,11 @@ afterEach(async () => {
 });
 
 describe("idle worker presentation timers (real extension, widget and fleet)", () => {
-  for (const background of [false, true]) for (const failed of [false, true]) for (const keepViewer of [false, true]) {
-    it(`stops redraw intervals after ${background ? "background" : "foreground"} ${failed ? "failure" : "completion"}, viewer=${keepViewer}`, async () => {
-      setup();
+  for (const background of [false, true]) for (const failed of [false, true]) for (const view of ["widget", "fleet", "fleet with viewer"]) {
+    it(`stops redraw intervals after ${background ? "background" : "foreground"} ${failed ? "failure" : "completion"}, ${view}`, async () => {
+      const useFleet = view !== "widget";
+      const keepViewer = view === "fleet with viewer";
+      setup(useFleet ? "off" : "all");
       const requestRender = vi.fn();
       const onUpdate = vi.fn(() => requestRender()); // Native tool updates request a host frame too.
       const setStatus = vi.fn();
@@ -91,9 +93,9 @@ describe("idle worker presentation timers (real extension, widget and fleet)", (
         description: "Idle timer audit", prompt: "Synthetic task", run_in_background: background,
       }, undefined, onUpdate, parent);
       await drain();
-      expect(components.has("agents")).toBe(true);
-      expect(components.has("fleet")).toBe(true);
-      expect(vi.getTimerCount()).toBe(baselineTimers + (background ? 2 : 3));
+      expect(components.has("agents")).toBe(!useFleet);
+      expect(components.has("fleet")).toBe(useFleet);
+      expect(vi.getTimerCount()).toBe(baselineTimers + (background ? 1 : 2));
       requestRender.mockClear();
       onUpdate.mockClear();
       await vi.advanceTimersByTimeAsync(400);

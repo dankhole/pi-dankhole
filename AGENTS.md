@@ -1,6 +1,6 @@
 # Pi Dankhole
 
-Personal, non-DraftKings Pi extension package. Read `README.md` and the guide for the feature you change.
+Personal Pi extension package. Read `README.md` and the guide for the feature you change.
 
 ## Boundaries
 
@@ -14,7 +14,7 @@ Personal, non-DraftKings Pi extension package. Read `README.md` and the guide fo
 - `migration/sources.json`: fingerprints of the imported source snapshots.
 - `.migration/`: local, unmodified import baselines; do not edit or package them.
 
-The originals in `../compact-tools` and `../pi-subagents` are not owned by this migration. The user is actively editing styling in `../compact-tools`. Never write to either original or overwrite concurrent changes. Reconcile later source changes explicitly; don't silently resnapshot over migrated edits.
+The original `compact-tools` and `pi-subagents` checkouts, if present, are outside this repository. Do not edit them or overwrite concurrent changes. Reconcile later source changes explicitly; don't silently resnapshot over migrated edits.
 
 ## Development
 

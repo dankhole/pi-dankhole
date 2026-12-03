@@ -26,7 +26,7 @@ const { ToolExecutionComponent } = await fromPi("dist/modes/interactive/componen
 const { createAllToolRenderers } = await fromPi("dist/core/tools/renderers/index.js");
 const themeModule = await fromPi("dist/modes/interactive/theme/theme.js");
 const { initTheme } = themeModule;
-const { Text, visibleWidth } = await import(pathToFileURL(requirePi.resolve("@earendil-works/pi-tui")).href);
+const { getKeybindings, Text, visibleWidth } = await import(pathToFileURL(requirePi.resolve("@earendil-works/pi-tui")).href);
 initTheme("dark", false);
 const builtins = createAllToolRenderers();
 async function load(toolNames = []) {
@@ -126,9 +126,9 @@ test("summary cache tracks selected fields, fallback keys and working directory"
   const state = {};
   const context = { state, cwd: scratch, outputPad: 0, expanded: false, isPartial: false, isError: false };
   const path = join(scratch, "nested", "file.ts");
-  assert.match(plain(renderers.renderCall({ path }, themeModule.theme, context))[0], /nested\/file\.ts/);
+  assert.match(plain(renderers.renderCall({ path }, themeModule.theme, context))[0], /nested[/\\]file\.ts/);
   context.cwd = join(scratch, "nested");
-  assert.doesNotMatch(plain(renderers.renderCall({ path }, themeModule.theme, context))[0], /nested\//);
+  assert.doesNotMatch(plain(renderers.renderCall({ path }, themeModule.theme, context))[0], /nested[/\\]/);
 });
 
 test("tool types have distinct full-width backgrounds in dark and light themes", () => {
@@ -364,6 +364,8 @@ test("per-tool options search all tools, retain edits on reopen, and save only f
   writeFileSync(path, raw);
   let reloads = 0;
   let closes = 0;
+  const keys = getKeybindings();
+  const originalBindings = keys.getUserBindings();
   try {
     const configured = await load([
       ...Array.from({ length: 30 }, (_, index) => `remote_tool_${index}`),
@@ -376,10 +378,13 @@ test("per-tool options search all tools, retain edits on reopen, and save only f
         custom: factory => new Promise(resolve => {
           const component = factory({ requestRender() {} }, themeModule.theme, {}, () => { closes++; resolve(); });
           const view = () => nonblank(component, 120).map(line => line.trimEnd()).join("\n");
+          assert.match(view(), /\bescape(?:\/ctrl\+c)? to save and close/i);
+          keys.setUserBindings({ ...originalBindings, "tui.select.cancel": ["ctrl+x"] });
+          assert.match(view(), /ctrl\+x to save and close/);
           const back = () => {
-            component.handleInput("\x1b");
+            component.handleInput("\x18");
             assert.match(view(), /Pi Dankhole settings\n/);
-            assert.match(view(), /Esc to save and close/);
+            assert.match(view(), /ctrl\+x to save and close/);
             assert.equal(readFileSync(path, "utf8"), raw);
             assert.equal(reloads, 0);
             assert.equal(closes, 0);
@@ -387,8 +392,8 @@ test("per-tool options search all tools, retain edits on reopen, and save only f
           const search = name => {
             component.handleInput("\r"); // reopen the selected submenu
             assert.match(view(), /^Per-tool options\n/);
-            assert.match(view(), /Type to search.*Esc to go back/);
-            assert.doesNotMatch(view(), /Esc to save|Esc to cancel|Pi Dankhole settings/);
+            assert.match(view(), /Type to search.*ctrl\+x to go back/);
+            assert.doesNotMatch(view(), /to save|to cancel|Pi Dankhole settings/);
             component.handleInput(name);
           };
           component.handleInput("\x1b[A"); // first -> last main-menu item
@@ -424,7 +429,7 @@ test("per-tool options search all tools, retain edits on reopen, and save only f
           back();
           component.handleInput("\x1b[B"); // wrap to keep-awake
           component.handleInput("\r");
-          component.handleInput("\x1b");
+          component.handleInput("\x18");
         }),
       },
     });
@@ -437,7 +442,10 @@ test("per-tool options search all tools, retain edits on reopen, and save only f
     assert.equal(Object.hasOwn(settings.tools, "unavailable_tool"), false);
     const reloaded = await load(["__proto__"]);
     assert.equal(reloaded.tools.size, 2); // both question tools load; the special-key override remains valid on disk
-  } finally { rmSync(path, { force: true }); }
+  } finally {
+    keys.setUserBindings(originalBindings);
+    rmSync(path, { force: true });
+  }
 });
 
 test("unchanged per-tool submenus never save or reload, including full value cycles", async () => {

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { dirname } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { getSettingsListTheme } from "@earendil-works/pi-coding-agent";
-import { Container, type SettingItem, SettingsList, Text } from "@earendil-works/pi-tui";
+import { Container, getKeybindings, type SettingItem, SettingsList, Text } from "@earendil-works/pi-tui";
 
 export type Mode = "compact" | "normal";
 export interface Settings {
@@ -89,6 +89,10 @@ export function registerSettings(pi: ExtensionAPI, path: string) {
         ])].sort();
         await ctx.ui.custom<void>((tui, theme, _keys, done) => {
           const listTheme = getSettingsListTheme();
+          // Keep Pi's native search/activation hint, but describe what closing actually does.
+          const closeHint = (action: string) => (text: string) => listTheme.hint(text.replace(
+            / · [^·]* to cancel$/, () => ` · ${getKeybindings().getKeys("tui.select.cancel").join("/")} to ${action}`,
+          ));
           const mainHeading = theme.fg("accent", "Pi Dankhole settings")
             + "\nCompact rows: click to expand · streaming thinking stays visible";
           const heading = new Text(mainHeading, 0, 1);
@@ -119,7 +123,7 @@ export function registerSettings(pi: ExtensionAPI, path: string) {
                   values: ["default", "compact", "normal"],
                 })), 15, {
                   ...listTheme,
-                  hint: text => listTheme.hint(text.replace("Esc to cancel", "Esc to go back")),
+                  hint: closeHint("go back"),
                 }, (name, value) => {
                   if (value === "default") delete settings.tools[name];
                   else Object.defineProperty(settings.tools, name, { value, enumerable: true, writable: true, configurable: true });
@@ -132,8 +136,7 @@ export function registerSettings(pi: ExtensionAPI, path: string) {
           ];
           const list = new SettingsList(items, Math.min(items.length, 15), {
             ...listTheme,
-            hint: text => listTheme.hint(text.replace("Enter/Space to change · Esc to cancel",
-              "Enter/Space to change or open · Esc to save and close")),
+            hint: closeHint("save and close"),
           }, (id, value) => {
             if (id === "default") settings.defaultMode = value as Mode;
             else if (id === "grouping") settings.groupConsecutive = value === "on";
