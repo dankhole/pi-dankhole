@@ -2,6 +2,8 @@ import { stripVTControlCharacters } from "node:util";
 import { type ExtensionAPI, type ExtensionContext, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { formatTokens, hasNerdFonts } from "../../vendor/powerline/footer-helpers.ts";
+import { codexWindowLabel, createCodexStatus } from "./codex-status.ts";
+import { readCodexUsage } from "./codex-usage.ts";
 import { installInputBar } from "./input-bar.ts";
 import { paint } from "./palette.ts";
 
@@ -39,11 +41,15 @@ function subscription(ctx: ExtensionContext): boolean {
 }
 
 /** Compact input/footer composition inspired by jwu/pi-powerline; provenance in vendor/powerline. */
-export function registerStatusLine(pi: ExtensionAPI, enabled: boolean, keepAwake = false, compactionNoticePercent = 20): void {
+export function registerStatusLine(
+  pi: ExtensionAPI, enabled: boolean, keepAwake = false, compactionNoticePercent = 20,
+  showCodexUsage = false, readUsage = readCodexUsage,
+): void {
   if (!enabled) return;
 
   let context: ExtensionContext | undefined;
   let refresh: (() => void) | undefined;
+  let syncCodex: ((afterTurn?: boolean) => void) | undefined;
   let clearFooter: (() => void) | undefined;
   let clearEditor: (() => void) | undefined;
   let thinking: string = "off";
@@ -53,6 +59,7 @@ export function registerStatusLine(pi: ExtensionAPI, enabled: boolean, keepAwake
     clearFooter?.();
     clearFooter = undefined;
     refresh = undefined;
+    syncCodex = undefined;
     context = undefined;
   };
 
@@ -71,6 +78,15 @@ export function registerStatusLine(pi: ExtensionAPI, enabled: boolean, keepAwake
       const repaint = () => { if (!disposed) tui.requestRender(); };
       refresh = repaint;
       const unsubscribe = footerData.onBranchChange(repaint);
+      const codex = showCodexUsage ? createCodexStatus(readUsage, repaint) : undefined;
+      const updateCodex = (afterTurn = false) => {
+        codex?.setEnabled(context?.model?.provider === "openai-codex" && subscription(context));
+        if (afterTurn) codex?.refreshAfterTurn();
+      };
+      if (codex) {
+        syncCodex = updateCodex;
+        updateCodex();
+      }
       let cached: { manager: ExtensionContext["sessionManager"]; session: string; leaf: string | null; totals: ReturnType<typeof sessionTotals> } | undefined;
       let cachedDestination: {
         manager: ExtensionContext["sessionManager"]; session: string; leaf: string | null; destination?: string;
@@ -114,6 +130,8 @@ export function registerStatusLine(pi: ExtensionAPI, enabled: boolean, keepAwake
         if (disposed) return;
         disposed = true;
         unsubscribe();
+        codex?.setEnabled(false);
+        if (syncCodex === updateCodex) syncCodex = undefined;
         if (refresh === repaint) refresh = undefined;
       };
       disposeComponent = dispose;
@@ -168,6 +186,15 @@ export function registerStatusLine(pi: ExtensionAPI, enabled: boolean, keepAwake
         if (totals.output) add(paint(theme, "output", `${plain ? "out:" : "↓"}${formatTokens(totals.output)}`), 50);
         const sub = subscription(current);
         if (totals.cost || sub) add(paint(theme, "cost", `${sub ? "~" : ""}$${totals.cost.toFixed(0)}`), 60);
+        if (codex && model?.provider === "openai-codex" && sub) {
+          const windows = codex.visibleWindows().sort((a, b) => (a.windowDurationMins ?? Infinity) - (b.windowDurationMins ?? Infinity));
+          const labels = windows.map(window => {
+            const left = Math.max(0, Math.min(100, 100 - window.usedPercent));
+            const percentLeft = left > 0 && left < 1 ? "<1%" : `${Math.floor(left)}%`;
+            return fg(left < 10 ? "error" : left <= 25 ? "warning" : "dim", `${codexWindowLabel(window.windowDurationMins)} ${percentLeft}`);
+          });
+          if (labels.length) add(`${fg("dim", "Codex left:")} ${labels.join(plain ? " / " : " · ")}`, 83);
+        }
         // Virtual selections name the router; successful branch responses name the destination.
         if (current.model?.api === "pi-virtual") {
           if (!cachedDestination || cachedDestination.manager !== manager || cachedDestination.session !== session || cachedDestination.leaf !== leaf) {
@@ -239,8 +266,10 @@ export function registerStatusLine(pi: ExtensionAPI, enabled: boolean, keepAwake
     if (!context) return;
     context = ctx;
     thinking = ctx.thinkingLevel ?? pi.getThinkingLevel();
+    syncCodex?.();
     refresh?.();
   });
+  if (showCodexUsage) pi.on("agent_settled", () => { syncCodex?.(true); });
   pi.on("thinking_level_select", event => { thinking = event.level; refresh?.(); });
   // Data remains native/persisted: streaming usage is not added a second time or used to guess context.
   pi.on("message_end", () => { refresh?.(); });

@@ -632,7 +632,7 @@ test("invalid compaction countdown cutoffs fail safely without rewriting setting
 test("invalid new UI settings fail open without rewriting the config", async () => {
   const path = join(scratch, "compact-tools.json");
   try {
-    for (const key of ["powerlineStatus", "questionUI", "textBlockPanels", "assistantPanels", "collapseThinking"]) {
+    for (const key of ["powerlineStatus", "showCodexUsage", "questionUI", "textBlockPanels", "assistantPanels", "collapseThinking"]) {
       const raw = JSON.stringify({ [key]: "on" });
       writeFileSync(path, raw);
       const invalid = await load();
@@ -640,6 +640,36 @@ test("invalid new UI settings fail open without rewriting the config", async () 
       assert.equal(invalid.tools.size, 0);
       assert.equal(readFileSync(path, "utf8"), raw);
     }
+  } finally { rmSync(path, { force: true }); }
+});
+
+test("Codex quota opts in through settings and requires the Powerline status line", async () => {
+  const path = join(scratch, "compact-tools.json");
+  const settledHandlers = extension.handlers.get("agent_settled")?.length ?? 0;
+  let reloads = 0;
+  try {
+    await extension.commands.get("dankhole").handler("", {
+      mode: "tui", isIdle: () => true, reload: async () => { reloads++; },
+      ui: {
+        notify: message => assert.fail(message),
+        custom: factory => new Promise(resolve => {
+          const component = factory({ requestRender() {} }, themeModule.theme, {}, resolve);
+          assert.match(plain(component).join("\n"), /Show Codex quota +off/);
+          component.handleInput("\x1b[A"); // wrap to per-tool
+          component.handleInput("\x1b[A"); // Codex quota
+          component.handleInput("\r");
+          assert.match(plain(component).join("\n"), /Show Codex quota +on/);
+          component.handleInput("\x1b");
+        }),
+      },
+    });
+    assert.equal(reloads, 1);
+    const settings = JSON.parse(readFileSync(path, "utf8"));
+    assert.equal(settings.showCodexUsage, true);
+    assert.equal(settings.powerlineStatus, true);
+    assert.equal((await load()).handlers.get("agent_settled")?.length, settledHandlers + 1);
+    writeFileSync(path, JSON.stringify({ ...settings, powerlineStatus: false }));
+    assert.equal((await load()).handlers.get("agent_settled")?.length ?? 0, settledHandlers);
   } finally { rmSync(path, { force: true }); }
 });
 

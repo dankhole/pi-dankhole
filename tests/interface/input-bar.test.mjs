@@ -35,11 +35,12 @@ function environment(t, values) {
 }
 const awakeExtensionPath = join(scratch, "awake-input-test.ts");
 writeFileSync(awakeExtensionPath, `import { registerStatusLine } from ${JSON.stringify(sourcePath)};\nexport default pi => registerStatusLine({ ...pi, getThinkingLevel: () => "high" }, true, true);\n`);
-async function fixture(t, keepAwake = false, compactionNoticePercent) {
+async function fixture(t, keepAwake = false, compactionNoticePercent, codexWindows) {
   let path = keepAwake ? awakeExtensionPath : extensionPath;
-  if (compactionNoticePercent !== undefined) {
-    path = join(scratch, `cutoff-${compactionNoticePercent}-${keepAwake}.ts`);
-    writeFileSync(path, `import { registerStatusLine } from ${JSON.stringify(sourcePath)};\nexport default pi => registerStatusLine({ ...pi, getThinkingLevel: () => "high" }, true, ${keepAwake}, ${compactionNoticePercent});\n`);
+  if (compactionNoticePercent !== undefined || codexWindows !== undefined) {
+    path = join(scratch, codexWindows ? "codex-input-test.ts" : `cutoff-${compactionNoticePercent}-${keepAwake}.ts`);
+    const readUsage = codexWindows ? `async () => ${JSON.stringify(codexWindows)}` : "undefined";
+    writeFileSync(path, `import { registerStatusLine } from ${JSON.stringify(sourcePath)};\nexport default pi => registerStatusLine({ ...pi, getThinkingLevel: () => "high" }, true, ${keepAwake}, ${compactionNoticePercent}, ${codexWindows !== undefined}, ${readUsage});\n`);
   }
   const { extensions, errors, runtime } = await loadExtensions([path], scratch);
   const settings = {};
@@ -146,6 +147,21 @@ test("actual idle frame has outer whitespace and three native input rows with to
       writeFileSync(join(process.env.COMPACT_INPUT_SAMPLE_DIR, `width-${width}.txt`), ansi.map(stripVTControlCharacters).join("\n") + "\n");
     }
   }
+});
+
+test("Codex quota appears in the input border without adding a footer row", async t => {
+  environment(t, { NO_COLOR: "1" });
+  const f = await fixture(t, false, undefined, [
+    { usedPercent: 22, windowDurationMins: 300 }, { usedPercent: 50, windowDurationMins: 10080 },
+  ]);
+  f.ctx.model.provider = "openai-codex";
+  f.ctx.modelRegistry = { isUsingOAuth: () => true, getProvider: () => ({ auth: { oauth: { isSubscription: true } } }) };
+  await emit(f.extension, "model_select", f.ctx);
+  await new Promise(resolve => setImmediate(resolve));
+  const lines = f.lines(150).map(plainInput);
+  assert.equal(lines.length, 5);
+  assert.match(lines[1], /Codex left: 5h 78% \/ 7d 50%/);
+  assert.deepEqual(f.footer.render(150), []);
 });
 
 test("model breadcrumb omits the LiteLLM suffix without changing model configuration", async t => {

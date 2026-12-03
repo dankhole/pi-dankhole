@@ -170,7 +170,7 @@ export default function registerInterface(pi: ExtensionAPI) {
   registerGrouping(pi, settings);
   registerPinnedPrompt(pi, settings.pinLatestPrompt, settings.assistantPanels);
   registerTimer(pi, settings.showChatTimer);
-  registerStatusLine(pi, settings.powerlineStatus, settings.keepAwake && process.platform === "darwin", settings.compactionNoticePercent);
+  registerStatusLine(pi, settings.powerlineStatus, settings.keepAwake && process.platform === "darwin", settings.compactionNoticePercent, settings.showCodexUsage);
   registerQuestions(pi, settings.questionUI);
   registerTextPanels(pi, settings.textBlockPanels);
   registerAssistantPanels(pi, settings.assistantPanels);

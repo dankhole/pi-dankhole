@@ -13,6 +13,7 @@ export interface Settings {
   pinLatestPrompt: boolean;
   showChatTimer: boolean;
   powerlineStatus: boolean;
+  showCodexUsage: boolean;
   compactionNoticePercent: number;
   questionUI: boolean;
   textBlockPanels: boolean;
@@ -22,7 +23,7 @@ export interface Settings {
   backgrounds: "tool" | "status" | "none";
   tools: Record<string, Mode>;
 }
-export const defaults = (): Settings => ({ defaultMode: "compact", errorPreview: false, groupConsecutive: true, pinLatestPrompt: true, showChatTimer: true, powerlineStatus: true, compactionNoticePercent: 20, questionUI: true, textBlockPanels: true, assistantPanels: true, collapseThinking: true, keepAwake: false, backgrounds: "tool", tools: {} });
+export const defaults = (): Settings => ({ defaultMode: "compact", errorPreview: false, groupConsecutive: true, pinLatestPrompt: true, showChatTimer: true, powerlineStatus: true, showCodexUsage: false, compactionNoticePercent: 20, questionUI: true, textBlockPanels: true, assistantPanels: true, collapseThinking: true, keepAwake: false, backgrounds: "tool", tools: {} });
 const isMode = (value: unknown): value is Mode => value === "compact" || value === "normal";
 
 export function loadSettings(path: string): { settings: Settings; raw: string | undefined } {
@@ -36,6 +37,7 @@ export function loadSettings(path: string): { settings: Settings; raw: string | 
     || (value.pinLatestPrompt !== undefined && typeof value.pinLatestPrompt !== "boolean")
     || (value.showChatTimer !== undefined && typeof value.showChatTimer !== "boolean")
     || (value.powerlineStatus !== undefined && typeof value.powerlineStatus !== "boolean")
+    || (value.showCodexUsage !== undefined && typeof value.showCodexUsage !== "boolean")
     || (value.compactionNoticePercent !== undefined && (!Number.isInteger(value.compactionNoticePercent)
       || value.compactionNoticePercent < 0 || value.compactionNoticePercent > 100))
     || (value.questionUI !== undefined && typeof value.questionUI !== "boolean")
@@ -112,6 +114,8 @@ export function registerSettings(pi: ExtensionAPI, path: string) {
             { id: "thinking", label: "Collapse finished thinking", currentValue: settings.collapseThinking ? "on" : "off", values: ["on", "off"] },
             { id: "errors", label: "Collapsed error preview", currentValue: settings.errorPreview ? "show" : "hide", values: ["hide", "show"] },
             { id: "backgrounds", label: "Background colors", currentValue: settings.backgrounds, values: ["tool", "status", "none"] },
+            { id: "codex-usage", label: "Show Codex quota", currentValue: settings.showCodexUsage ? "on" : "off", values: ["on", "off"],
+              description: "Show remaining quota from the local Codex CLI login in the Powerline status line." },
             {
               id: "per-tool", label: "Per-tool options", currentValue: "open…",
               submenu: (_value, back) => {
@@ -134,7 +138,7 @@ export function registerSettings(pi: ExtensionAPI, path: string) {
               },
             },
           ];
-          const list = new SettingsList(items, Math.min(items.length, 15), {
+          const list = new SettingsList(items, Math.min(items.length, 16), {
             ...listTheme,
             hint: closeHint("save and close"),
           }, (id, value) => {
@@ -143,6 +147,7 @@ export function registerSettings(pi: ExtensionAPI, path: string) {
             else if (id === "prompt") settings.pinLatestPrompt = value === "on";
             else if (id === "timer") settings.showChatTimer = value === "on";
             else if (id === "status") settings.powerlineStatus = value === "on";
+            else if (id === "codex-usage") settings.showCodexUsage = value === "on";
             else if (id === "compaction-notice") settings.compactionNoticePercent = Number.parseInt(value, 10);
             else if (id === "questions") settings.questionUI = value === "on";
             else if (id === "text-panels") settings.textBlockPanels = value === "on";

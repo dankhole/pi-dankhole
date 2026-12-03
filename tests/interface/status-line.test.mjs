@@ -18,12 +18,12 @@ const scratch = mkdtempSync(join(tmpdir(), "pi-status-line-test-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
 const sourcePath = resolve(dirname(fileURLToPath(import.meta.url)), "../../src/styling/status-line.ts");
 let serial = 0;
-async function load(enabled = true, compactionNoticePercent) {
+async function load(enabled = true, compactionNoticePercent, readCodexUsage, showCodexUsage = readCodexUsage !== undefined) {
   const key = `__compactFooter${serial++}`;
-  const state = { tools: [], thinking: "medium", settings: {}, settingsError: false };
+  const state = { tools: [], thinking: "medium", settings: {}, settingsError: false, readCodexUsage };
   globalThis[key] = state;
   const path = join(scratch, `${key}.ts`);
-  writeFileSync(path, `import { registerStatusLine } from ${JSON.stringify(sourcePath)};\nexport default pi => registerStatusLine({ ...pi, getAllTools: () => globalThis[${JSON.stringify(key)}].tools, getThinkingLevel: () => globalThis[${JSON.stringify(key)}].thinking }, ${enabled}, false, ${JSON.stringify(compactionNoticePercent)});\n`);
+  writeFileSync(path, `import { registerStatusLine } from ${JSON.stringify(sourcePath)};\nexport default pi => registerStatusLine({ ...pi, getAllTools: () => globalThis[${JSON.stringify(key)}].tools, getThinkingLevel: () => globalThis[${JSON.stringify(key)}].thinking }, ${enabled}, false, ${JSON.stringify(compactionNoticePercent)}, ${showCodexUsage}, globalThis[${JSON.stringify(key)}].readCodexUsage);\n`);
   const loaded = await loadExtensions([path], scratch);
   // The real public API delegates to this session-bound runtime action.
   loaded.runtime.getSettings = () => {
@@ -46,6 +46,24 @@ function intervals(t) {
   });
   t.mock.method(globalThis, "clearInterval", timer => active.delete(timer));
   return { active, all, tick() { for (const timer of active) timer.callback(); } };
+}
+function timeouts(t) {
+  let now = 1_700_000_000_000;
+  const timers = new Set();
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(globalThis, "setTimeout", (callback, delay) => {
+    const timer = { callback, at: now + delay, unref() {} };
+    timers.add(timer);
+    return timer;
+  });
+  t.mock.method(globalThis, "clearTimeout", timer => timers.delete(timer));
+  return {
+    timers,
+    advance(ms) {
+      now += ms;
+      for (const timer of timers) if (timer.at <= now) { timers.delete(timer); timer.callback(); }
+    },
+  };
 }
 function fixture(overrides = {}, theme = getThemeByName("dark")) {
   let component;
@@ -519,6 +537,117 @@ test("subscriptions mark estimates and virtual models show native branch respons
   assert.ok(text(f).includes("other/branch"));
   assert.ok(!text(f).includes("physical/target"));
   await emit(extension, "session_shutdown", next);
+});
+
+const flushCodex = () => new Promise(resolve => setImmediate(resolve));
+function codexFixture() {
+  const f = fixture();
+  f.ctx.model = { ...f.ctx.model, provider: "openai-codex" };
+  f.ctx.modelRegistry = { isUsingOAuth: () => true, getProvider: () => ({ auth: { oauth: { isSubscription: true } } }) };
+  return f;
+}
+
+test("Codex quota off does not read usage even on a Codex subscription", async t => {
+  let calls = 0;
+  const { extension } = await load(true, undefined, async () => { calls++; return []; }, false);
+  const clock = timeouts(t);
+  const f = codexFixture();
+  await emit(extension, "session_start", f.ctx);
+  await emit(extension, "model_select", f.ctx);
+  await emit(extension, "agent_settled", f.ctx);
+  assert.equal(calls, 0);
+  assert.equal(clock.timers.size, 0);
+  assert.doesNotMatch(text(f), /Codex left:/);
+  assert.match(text(f), /~\$0/);
+  await emit(extension, "session_shutdown", f.ctx);
+});
+
+test("Codex quota refreshes asynchronously after turns and while idle without polling from render", async t => {
+  let calls = 0;
+  const { extension } = await load(true, undefined, async () => {
+    calls++;
+    if (calls === 1) return [
+      { usedPercent: 59, windowDurationMins: 10080 },
+      { usedPercent: 28, windowDurationMins: 300, resetsAt: Date.now() / 1000 + 30 },
+    ];
+    if (calls === 2) return [{ usedPercent: 100, windowDurationMins: 300 }];
+    throw new Error("CLI unavailable");
+  });
+  const clock = timeouts(t);
+  const f = codexFixture();
+  await emit(extension, "session_start", f.ctx);
+  await flushCodex();
+  assert.match(text(f), /Codex left: 5h 72% (?:·|\/) 7d 41%/);
+  assert.equal(f.renders, 1, "background completion repaints the input/footer");
+  for (let width = 1; width <= 100; width++) assert.ok(visibleWidth(f.render(width)[0]) <= width);
+  assert.doesNotMatch(text(f, 10), /Codex left:/, "do not show a clipped quota");
+  await emit(extension, "agent_settled", f.ctx);
+  clock.advance(30_000);
+  assert.match(text(f), /Codex left: 7d 41%/);
+  assert.equal(calls, 1, "settlement and reset do not bypass the refresh throttle");
+  clock.advance(30_000);
+  await flushCodex();
+  assert.equal(calls, 2);
+  assert.match(text(f), /Codex left: 5h 0%/);
+  assert.equal(clock.timers.size, 1);
+  clock.advance(5 * 60_000);
+  await flushCodex();
+  assert.equal(calls, 3);
+  assert.doesNotMatch(text(f), /Codex left:/, "failed refresh drops the cached number");
+  await emit(extension, "session_shutdown", f.ctx);
+  assert.equal(clock.timers.size, 0);
+});
+
+test("Codex settlements during a read coalesce into one throttled follow-up", async t => {
+  const pending = Promise.withResolvers();
+  let calls = 0;
+  const { extension } = await load(true, undefined, () => ++calls === 1 ? pending.promise : Promise.resolve([]));
+  const clock = timeouts(t);
+  const f = codexFixture();
+  await emit(extension, "session_start", f.ctx);
+  await emit(extension, "agent_settled", f.ctx);
+  await emit(extension, "agent_settled", f.ctx);
+  assert.equal(calls, 1);
+  pending.resolve([]);
+  await flushCodex();
+  clock.advance(59_999);
+  assert.equal(calls, 1);
+  clock.advance(1);
+  assert.equal(calls, 2);
+  await flushCodex();
+  await emit(extension, "session_shutdown", f.ctx);
+  assert.equal(clock.timers.size, 0);
+});
+
+test("Codex quota skips API-key and headless sessions and cancels when replaced or disabled", async t => {
+  const reads = [];
+  const { extension } = await load(true, undefined, signal => new Promise(resolve => reads.push({ signal, resolve })));
+  const clock = timeouts(t);
+  const f = codexFixture();
+  const renderer = f.ctx.ui.setFooter;
+  await emit(extension, "session_start", { ...f.ctx, mode: "print" });
+  const apiKey = { ...f.ctx, modelRegistry: { ...f.ctx.modelRegistry, isUsingOAuth: () => false } };
+  await emit(extension, "session_start", apiKey);
+  assert.equal(reads.length, 0);
+  await emit(extension, "model_select", f.ctx);
+  assert.equal(reads.length, 1);
+  await emit(extension, "model_select", apiKey);
+  assert.ok(reads[0].signal.aborted);
+  const renders = f.renders;
+  reads[0].resolve([{ usedPercent: 2, windowDurationMins: 60 }]);
+  await flushCodex();
+  assert.equal(f.renders, renders, "late results do not repaint");
+  assert.doesNotMatch(text(f), /Codex left:/);
+  assert.equal(clock.timers.size, 0);
+  await emit(extension, "model_select", f.ctx);
+  assert.equal(reads.length, 2);
+  renderer(undefined);
+  assert.ok(reads[1].signal.aborted);
+  reads[1].resolve([]);
+  await emit(extension, "agent_settled", f.ctx);
+  await emit(extension, "session_shutdown", f.ctx);
+  assert.equal(reads.length, 2);
+  assert.equal(clock.timers.size, 0);
 });
 
 test("without a custom editor the fallback is ONE row and narrow widths prioritize statuses", async t => {
