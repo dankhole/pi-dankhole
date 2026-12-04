@@ -131,6 +131,8 @@ export interface SpawnOptions {
   blocking?: boolean;
   /** Isolation mode — "worktree" creates a temp git worktree for the agent. */
   isolation?: IsolationMode;
+  /** Internal: return the ID before worktree setup; settle startup failure on the record. */
+  detachedStartup?: boolean;
   /**
    * Working directory for the agent (absolute path). Default: parent session
    * cwd. The agent's tools operate here, but .pi config (extensions, skills,
@@ -199,6 +201,8 @@ export interface ResumeOptions {
    * record — the historical behavior.
    */
   isBackground?: boolean;
+  /** Report startup results for a detached, reopened worktree without an inline waiter. */
+  detachedStartup?: boolean;
   /**
    * Explicit turn limit for the resumed run: this, else the limit the agent
    * was spawned with, else the project default —
@@ -564,27 +568,29 @@ export class AgentManager {
    * @param queuedPool - The pool this start was QUEUED on, or undefined for an
    *   immediate start. A queue drain can be minutes after `spawn()` returned,
    *   and nobody is awaiting `awaitStartup` by then, so a failure has to live
-   *   on the record as status "error" — what drainQueue did when the throw was
-   *   still synchronous. An immediate start instead drops the record, exactly
-   *   as the throw out of `spawn()` did: no orphan in `listAgents()`.
+   *   on the record as status "error". Likewise, detached worktree setup has
+   *   already returned its ID, so it must settle through the record. Other
+   *   immediate startup failures still go to the inline caller as a throw.
    */
   private launch(id: string, record: AgentRecord, args: SpawnArgs, queuedPool: Pool | undefined): Promise<void> {
     const startup = this.startAgent(id, record, args).then(
       () => { this.startups.delete(id); },
       (err) => {
         this.startups.delete(id);
-        if (queuedPool !== undefined) {
-          // Mirrors settleRun: an inline caller gets this failure as a throw
-          // out of spawnAndWait, so an unconsumed record would ALSO nudge the
-          // session about it — the same failure reported twice.
-          if (queuedPool === "foreground") record.resultConsumed = true;
-          record.status = "error";
-          record.error = err instanceof Error ? err.message : String(err);
-          record.completedAt = Date.now();
-          this.onComplete?.(record);
-        } else {
-          this.agents.delete(id);
-          this.launches.delete(id);
+        if (this.agents.get(id) === record) {
+          if (queuedPool !== undefined || args.options.detachedStartup) {
+            // Inline foreground callers already receive the failure as a throw.
+            if (queuedPool === "foreground") record.resultConsumed = true;
+            if (record.status !== "stopped") {
+              record.status = "error";
+              record.error = err instanceof Error ? err.message : String(err);
+            }
+            record.completedAt ??= Date.now();
+            this.onComplete?.(record);
+          } else {
+            this.agents.delete(id);
+            this.launches.delete(id);
+          }
         }
         // The agent never kept its slot (startAgent gives it back on failure),
         // so anything queued behind it can go now.
@@ -656,14 +662,24 @@ export class AgentManager {
     // that omits the field can't stop a caller that never saw the schema.
     const isolation = record.config?.isolation;
     let worktreeCwd: string | undefined;
-    if (isolation === "worktree" && isWorktreeIsolationEnabled()) {
-      const wt = await createWorktree(pi, baseCwd, id);
-      if (!wt) {
-        this.chargePool(record.chargedPool, -1);
-        throw new Error(
+    if (isolation === "worktree" && (options.detachedStartup || isWorktreeIsolationEnabled())) {
+      record.preparingWorktree = true;
+      let wt: NonNullable<AgentRecord["worktree"]>;
+      try {
+        // A queued detached launch already acknowledged the requested isolation.
+        // If the setting changed meanwhile, fail instead of using the main tree.
+        if (!isWorktreeIsolationEnabled()) throw new Error('Cannot run with isolation: "worktree" — worktree isolation is disabled.');
+        const created = await createWorktree(pi, baseCwd, id);
+        if (!created) throw new Error(
           'Cannot run with isolation: "worktree" — not a git repo, no commits yet, or `git worktree add` failed. ' +
           'Initialize git and commit at least once, or omit `isolation`.',
         );
+        wt = created;
+      } catch (error) {
+        this.chargePool(record.chargedPool, -1);
+        throw error;
+      } finally {
+        record.preparingWorktree = false;
       }
       record.worktree = wt;
       // workPath preserves subdirectory scoping for caller-supplied cwds: a
@@ -686,6 +702,7 @@ export class AgentManager {
       if (record.status !== "running") {
         this.chargePool(record.chargedPool, -1);
         record.worktreeResult = await cleanupWorktree(pi, baseCwd, wt, options.description);
+        if (options.detachedStartup && this.agents.get(id) === record) this.onComplete?.(record);
         this.drainQueue();
         return;
       }
@@ -1056,6 +1073,7 @@ export class AgentManager {
         description: saved.record.description,
         maxTurns: options?.maxTurns,
         isBackground: options?.isBackground ?? false,
+        detachedStartup: options?.detachedStartup,
         signal: options?.isBackground ? undefined : signal,
         onToolActivity: options?.onToolActivity,
         onTurnEnd: options?.onTurnEnd,

@@ -55,6 +55,49 @@ describe("CompletionOutbox", () => {
     expect(send).toHaveBeenCalledOnce();
   });
 
+  it("gives queued input priority at every send boundary without recording an attempt", () => {
+    let hasQueuedInput = true;
+    const attempt = vi.fn();
+    outbox = new CompletionOutbox(send, () => running, pendingChanged, {
+      canDeliver: () => !hasQueuedInput,
+      onAttempt: attempt,
+    });
+    running = false;
+    const deliveryId = outbox.add("a", message("a"));
+    expect(deliveryId).toBeDefined();
+    outbox.onIdle();
+    outbox.onIdle(deliveryId);
+    running = true;
+    outbox.onTurnEnd("stop");
+    outbox.onSettled();
+    expect(outbox.getState()).toMatchObject({ queued: 1, inFlight: 0, uncertain: 0 });
+    expect(attempt).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+
+    hasQueuedInput = false;
+    outbox.onTurnEnd("stop");
+    outbox.onSettled();
+    expect(attempt).toHaveBeenCalledExactlyOnceWith([deliveryId]);
+    expect(send).toHaveBeenCalledExactlyOnceWith(message("a"));
+  });
+
+  it("leaves the result queued when queue observation throws", () => {
+    const error = new Error("stale queue getter");
+    const canDeliver = vi.fn().mockImplementationOnce(() => { throw error; }).mockReturnValue(true);
+    const failure = vi.fn();
+    const attempt = vi.fn();
+    outbox = new CompletionOutbox(send, () => running, pendingChanged, { canDeliver, onFailure: failure, onAttempt: attempt });
+    const deliveryId = outbox.add("a", message("a"));
+    outbox.onTurnEnd("stop");
+    expect(failure).toHaveBeenCalledExactlyOnceWith({ kind: "queue-observation", deliveryIds: [deliveryId], error });
+    expect(outbox.getState()).toMatchObject({ queued: 1, inFlight: 0, uncertain: 0 });
+    expect(attempt).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    outbox.onSettled();
+    expect(send).toHaveBeenCalledExactlyOnceWith(message("a"));
+  });
+
   it.each(["aborted", "error"])("keeps completions through an %s turn until settlement", (reason) => {
     outbox.add("a", message("a"));
     outbox.onTurnEnd(reason);

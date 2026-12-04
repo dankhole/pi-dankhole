@@ -413,9 +413,13 @@ export default function (pi: ExtensionAPI) {
     undefined,
     {
       getOwnerSessionId: () => completionOwner?.closing ? undefined : completionOwner?.sessionId,
+      // The public queue includes steering and follow-ups. Either gets the
+      // next opportunity to run before worker completions can trigger a turn.
+      canDeliver: () => completionOwner?.context.hasPendingMessages() === false,
       onAttempt: ids => { completionOwner?.journal.attempt(ids); },
-      onFailure: failure => completionWarning(`outbox-${failure.kind}`,
-        "Completion delivery could not be confirmed. Results remain recoverable; use /agents recover before deliberately retrying. A retry may duplicate a prior send."),
+      onFailure: failure => completionWarning(`outbox-${failure.kind}`, failure.kind === "queue-observation"
+        ? "Pi's message queue could not be checked. Worker results are still queued; no send was attempted."
+        : "Completion delivery could not be confirmed. Results remain recoverable; use /agents recover before deliberately retrying. A retry may duplicate a prior send."),
       onStateChange: () => {
         completionDiagnostics.pendingChanged();
         parentLifecycle.pendingChanged();
@@ -1031,6 +1035,7 @@ export default function (pi: ExtensionAPI) {
     // run_in_background in that same turn keep going.
     const record = await manager.resume(id, prompt, undefined, {
       isBackground: true,
+      detachedStartup: ctx.mode === "tui" && existing.config?.isolation === "worktree",
       maxTurns: opts.maxTurns,
       onTurnEnd: bgCallbacks.onTurnEnd,
       onToolActivity: bgCallbacks.onToolActivity,
@@ -1186,7 +1191,7 @@ export default function (pi: ExtensionAPI) {
 - Configure tools, extensions, instructions, model and thinking directly at launch.
 - Workers inherit the parent's system rules. instructions adds to them; inherit_context separately includes conversation history.
 - Independent calls in one message run concurrently. Do not duplicate a worker's work.
-- Background is the default; completion notifies you. Use run_in_background: false only when the next action depends on the result.
+- In the TUI, workers always run in the background so the user can steer you. Completion notifies you; do not poll. Outside the TUI, run_in_background: false can request inline output.
 - Use get_subagent_result to collect results, steer_subagent to redirect running workers, and stop_subagent to request cancellation, using their returned IDs. resume continues the same conversation and launch configuration; it accepts prompt, optional description, run_in_background and max_turns only.${isolationCompactGuideline}`;
 
   const fullAgentToolDescription = `Launch an autonomous worker for a complex, multi-step task. Its description is the short visible goal; its returned ID identifies its conversation.
@@ -1198,7 +1203,7 @@ Use direct tools when the target is already known. Delegate independent implemen
 - Workers inherit the parent's system rules. instructions adds to those rules rather than replacing them. inherit_context separately includes the parent's conversation history.
 - Configure tools, disallowed_tools, extensions, exclude_extensions, skills, instructions, model, thinking, session persistence, transcript output and memory directly at launch. Omitted model and thinking inherit the parent. These scopes are not an operating-system sandbox.
 - For independent parallel tasks, make multiple Agent calls in one message. Do not duplicate work already delegated.
-- Workers run in the background by default and notify you when they complete. Do not poll or sleep waiting for them; continue useful independent work. Use run_in_background: false only when the next action depends on the result and nothing else can progress.
+- In the TUI, workers always run in the background so the user can steer you. Continue useful independent work or end your turn and let completion notify you; do not poll or sleep. Outside the TUI, run_in_background: false can request inline output.
 - Never fabricate or predict a pending worker's results. Its summary describes intent, not verified outcome: inspect actual changes before reporting success. The result is not shown to the user; summarize it when appropriate.
 - Use get_subagent_result and steer_subagent with the returned worker ID. stop_subagent requests cancellation of running or queued work without waiting for settlement. Descriptions are labels, not handles.
 - resume continues the original conversation and launch configuration. It accepts prompt, optional description, run_in_background and max_turns only; start a new worker to change tools, rules or model. A running worker must be steered, not resumed.
@@ -1274,12 +1279,12 @@ Terse command-style prompts produce shallow, generic work.
     ),
     run_in_background: Type.Optional(
       Type.Boolean({
-        description: "Defaults to true — the agent runs detached, returning its ID immediately, and you are notified on completion. Set false only when your very next action depends on the result; the call then blocks and returns the agent's full output inline.",
+        description: "In the TUI, workers always run in the background and return an ID; completion notifies you. Outside the TUI, false waits for output inline and true runs in the background.",
       }),
     ),
     resume: Type.Optional(
       Type.String({
-        description: "Optional agent ID to resume from. Continues from previous context. Resumes detached like any other spawn; pass run_in_background: false to block and get the result inline. The resumed run gets a fresh max_turns budget. An agent can only be resumed once its current run has finished — use steer_subagent to reach one mid-run.",
+        description: "Optional agent ID to resume from. Continues from previous context with a fresh max_turns budget and the same background policy as a new launch. An agent can only be resumed once its current run has finished — use steer_subagent to reach one mid-run.",
       }),
     ),
     isolated: Type.Optional(
@@ -1377,7 +1382,7 @@ Terse command-style prompts produce shallow, generic work.
 
       // ---- Background agent launched ----
       if (details.status === "background") {
-        return new Text(theme.fg("dim", `  ⎿  Running in background (ID: ${details.agentId})`), 0, 0);
+        return new Text(theme.fg("dim", `  ⎿  ${details.activity ?? "Running in background"} (ID: ${details.agentId})`), 0, 0);
       }
 
       // ---- Completed / Steered ----
@@ -1440,7 +1445,10 @@ Terse command-style prompts produce shallow, generic work.
       // Ensure we have UI context for widget rendering
       widget.setUICtx(ctx.ui as UICtx);
 
-      const runInBackground = params.run_in_background ?? getBackgroundByDefault();
+      // Pi cannot deliver steering while an awaited tool call is still running.
+      // Keep the terminal parent responsive even for explicit foreground calls or
+      // old settings; non-TUI callers may still rely on inline results.
+      const runInBackground = ctx.mode === "tui" || (params.run_in_background ?? getBackgroundByDefault());
       if (params.resume) {
         try {
           assertSupportedResumeParams(params);
@@ -1489,6 +1497,9 @@ Terse command-style prompts produce shallow, generic work.
         // on resume (this branch returned before the background branch below),
         // so a resumed agent always blocked the main loop until it finished.
         if (runInBackground) {
+          if (ctx.mode === "tui" && !existing.session && existing.config?.isolation === "worktree" && !isWorktreeIsolationEnabled()) {
+            return textResult('Cannot resume with isolation: "worktree" — worktree isolation is disabled.');
+          }
           const id = existing.id;
           const record = await startBackgroundResume(ctx, existing, params.prompt, {
             outputTranscript,
@@ -1501,14 +1512,15 @@ Terse command-style prompts produce shallow, generic work.
 
           const isQueued = record.status === "queued";
           return textResult(
-            `Agent ${isQueued ? "queued" : "resumed"} in background.\n` +
+            `Agent ${isQueued ? "queued" : record.preparingWorktree ? "is preparing worktree" : "resumed"} in background.\n` +
             `Agent ID: ${id}\n` +
             `Description: ${existing.description}\n` +
             (record.outputFile ? `Output file: ${record.outputFile}\n` : "") +
             (isQueued ? `Position: queued (max ${manager.getMaxConcurrent()} concurrent)\n` : "") +
             `\nYou will be notified when this agent completes.\n` +
             `Use get_subagent_result to retrieve full results, or steer_subagent to send it messages.`,
-            { ...detailBaseFor(record), toolUses: record.toolUses, tokens: "", durationMs: 0, status: "background" as const, agentId: id },
+            { ...detailBaseFor(record), toolUses: record.toolUses, tokens: "", durationMs: 0, status: "background" as const, agentId: id,
+              activity: record.preparingWorktree ? "Preparing worktree in background" : undefined },
           );
         }
 
@@ -1593,6 +1605,7 @@ Terse command-style prompts produce shallow, generic work.
       const effectiveMaxTurns = normalizeMaxTurns(resolvedConfig.maxTurns ?? getDefaultMaxTurns());
       const config = {
         ...resolvedConfig.config,
+        runInBackground,
         // Capture defaults at launch, so continuation does not change its
         // persistence or transcript policy after an unrelated settings edit.
         outputTranscript: resolvedConfig.config.outputTranscript ?? getOutputTranscriptDefault(),
@@ -1622,7 +1635,7 @@ Terse command-style prompts produce shallow, generic work.
       const backgroundResult = (id: string, record: AgentRecord | undefined) => {
         const isQueued = record?.status === "queued";
         return textResult(
-          `Agent ${isQueued ? "queued" : "started"} in background.\n` +
+          `Agent ${isQueued ? "queued" : record?.preparingWorktree ? "is preparing worktree" : "started"} in background.\n` +
           `Agent ID: ${id}\n` +
           `Description: ${params.description}\n` +
           (record?.outputFile ? `Output file: ${record.outputFile}\n` : "") +
@@ -1630,12 +1643,14 @@ Terse command-style prompts produce shallow, generic work.
           `\nYou will be notified when this agent completes.\n` +
           `Use get_subagent_result to retrieve full results, or steer_subagent to send it messages.\n` +
           `Do not duplicate this agent's work.`,
-          { ...detailBaseFor(record), toolUses: 0, tokens: "", durationMs: 0, status: "background" as const, agentId: id },
+          { ...detailBaseFor(record), toolUses: 0, tokens: "", durationMs: 0, status: "background" as const, agentId: id,
+            activity: record?.preparingWorktree ? "Preparing worktree in background" : undefined },
         );
       };
 
       // Background execution
       if (runInBackground) {
+        const detachedStartup = ctx.mode === "tui" && isolation === "worktree";
         const { state: bgState, callbacks: bgCallbacks } = createActivityTracker(effectiveMaxTurns);
 
         // Wrap onSessionCreated to wire output file streaming.
@@ -1665,6 +1680,7 @@ Terse command-style prompts produce shallow, generic work.
           thinkingLevel: thinking,
           isBackground: true,
           isolation,
+          detachedStartup,
           invocation: agentInvocation,
           ...bgCallbacks,
         });
@@ -1677,11 +1693,10 @@ Terse command-style prompts produce shallow, generic work.
           attachTranscript(record, id);
         }
 
-        // With isolation: "worktree" the agent isn't running yet — the repo
-        // copy is an awaited git call. Wait for it here, after the synchronous
-        // wiring above, so a strict-isolation failure still fails THIS tool
-        // call instead of being reported as a subagent that ran (#179).
-        await manager.awaitStartup(id);
+        // Interactive Git setup can take seconds. The manager reports failure
+        // as a terminal result for this ID rather than holding the tool open.
+        // Other callers keep their existing synchronous startup error contract.
+        if (!detachedStartup) await manager.awaitStartup(id);
 
         agentActivity.set(id, bgState);
         widget.ensureTimer();
@@ -1940,7 +1955,7 @@ Terse command-style prompts produce shallow, generic work.
       }),
       wait: Type.Optional(
         Type.Boolean({
-          description: "If true, wait for the agent to complete before returning. Default: false.",
+          description: "Outside the TUI, wait for completion before returning if true (default: false). In the TUI, always return current status or the available result without waiting.",
         }),
       ),
       verbose: Type.Optional(
@@ -1949,7 +1964,7 @@ Terse command-style prompts produce shallow, generic work.
         }),
       ),
     }),
-    execute: async (_toolCallId, params, signal, _onUpdate, _ctx) => {
+    execute: async (_toolCallId, params, signal, _onUpdate, ctx) => {
       const record = manager.getRecord(params.agent_id);
       if (!record) {
         const recovered = completionOwner?.journal.getLatestResult(params.agent_id);
@@ -1966,7 +1981,8 @@ Terse command-style prompts produce shallow, generic work.
       // completion notification can still be delivered.
       // Queued agents have no promise yet (it's created when the queue starts
       // them), so poll until they leave the queue, then await like a running one.
-      if (params.wait && (record.status === "running" || record.status === "queued")) {
+      const canWait = ctx.mode !== "tui";
+      if (canWait && params.wait && (record.status === "running" || record.status === "queued")) {
         while (record.status === "queued") {
           await abortable(
             new Promise<void>((resolve) => setTimeout(resolve, QUEUE_WAIT_POLL_MS)),
@@ -1994,8 +2010,13 @@ Terse command-style prompts produce shallow, generic work.
         `Status: ${record.status}${getStatusNote(record.status)} | ${statsParts.join(" | ")}\n` +
         `Description: ${record.description}\n\n`;
 
-      if (record.status === "running") {
-        output += "Agent is still running. Use wait: true or check back later.";
+      if (record.status === "running" || record.status === "queued") {
+        const guidance = canWait
+          ? "Use wait: true or check back later."
+          : "Completion will be delivered automatically. Do not poll for the result.";
+        output += record.preparingWorktree
+          ? `Agent is preparing its worktree; worker execution has not started. ${guidance}`
+          : `Agent is still ${record.status}. ${guidance}`;
       } else if (record.status === "error") {
         output += `Error: ${record.error}${partialOutputSuffix(record)}`;
       } else {
@@ -2229,8 +2250,8 @@ Terse command-style prompts produce shallow, generic work.
         },
         {
           id: "backgroundByDefault",
-          label: "Background by default",
-          description: "An Agent call that doesn't say runs detached (off = blocks the turn and returns inline)",
+          label: "Background by default (outside the TUI)",
+          description: "Default for non-TUI Agent calls. In the TUI, workers always run in the background.",
           currentValue: getBackgroundByDefault() ? "on" : "off",
           values: ["on", "off"],
         },
@@ -2363,8 +2384,8 @@ Terse command-style prompts produce shallow, generic work.
         notifyApplied(
           ctx,
           enabled
-            ? "Agent calls run in the background unless they pass run_in_background: false"
-            : "Agent calls block and return inline unless they pass run_in_background: true",
+            ? "Outside the TUI, Agent calls default to running in the background"
+            : "Outside the TUI, Agent calls default to returning results inline",
         );
       } else if (id === "scopeModels") {
         const enabled = value === "on";
@@ -2568,7 +2589,7 @@ Terse command-style prompts produce shallow, generic work.
     if (action === "check") {
       const checked = checkCompletionIdleExplicitly();
       ctx.ui.notify(checked
-        ? "Public idle verified; checked already-queued completions. Held/uncertain results require explicit retry. Send acceptance is not durable delivery confirmation."
+        ? "Public idle verified; checked already-queued completions. Pending user messages take priority; held/uncertain results require explicit retry. Send acceptance is not durable delivery confirmation."
         : "Parent is busy or its state is unknown; no completion delivery was forced. Escape requests cancellation in Pi; a hook may still need to return.", checked ? "info" : "warning");
       return;
     }
@@ -2627,7 +2648,7 @@ Terse command-style prompts produce shallow, generic work.
         || outbox.entries().some(entry => entry.deliveryId === completion.snapshot.deliveryId && entry.state === "queued");
       const checked = requeued && checkCompletionIdleExplicitly(completion.snapshot.deliveryId);
       ctx.ui.notify(requeued
-        ? checked ? "Selected completion checked at public idle; other queued results wait for the next safe boundary, and delivery stays unconfirmed until a transcript receipt appears."
+        ? checked ? "Selected completion checked at public idle; pending user messages take priority. Other queued results wait for the next safe boundary, and delivery stays unconfirmed until a transcript receipt appears."
           : "Selected completion is queued; the parent is busy or unknown, so it waits for a safe boundary."
         : "Completion was already queued or is no longer available; nothing was resent.", "info");
       return;

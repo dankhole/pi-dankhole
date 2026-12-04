@@ -49,8 +49,10 @@ function makePi() {
 
 function makeHeadlessCtx() {
   return {
+    mode: "print",
     hasUI: false,
     isIdle: () => true,
+    hasPendingMessages: () => false,
     ui: {
       setStatus: vi.fn(),
       setWidget: vi.fn(),

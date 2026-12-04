@@ -36,13 +36,15 @@ export interface OutboxState extends PendingCompletions {
   held: number;
 }
 export interface OutboxFailure {
-  kind: "idle-observation" | "attempt-observer" | "send";
+  kind: "idle-observation" | "queue-observation" | "attempt-observer" | "send";
   deliveryIds: readonly string[];
   error: unknown;
 }
 export interface CompletionOutboxOptions {
   /** Required for tracked entries to send; absent/throwing/mismatched owners fail closed. */
   getOwnerSessionId?: () => string | undefined;
+  /** Gate all send boundaries, even active turn_end. False/throw leaves results queued and unattempted. */
+  canDeliver?: () => boolean;
   /** Journal attempt before transport. Failure is reported, never a reason to discard/block results. */
   onAttempt?: (deliveryIds: readonly string[]) => void;
   onFailure?: (failure: OutboxFailure) => void;
@@ -199,6 +201,12 @@ export class CompletionOutbox {
     const batch = this.messages.filter(entry => entry.state === "queued"
       && (deliveryId === undefined || entry.deliveryId === deliveryId) && this.owned(entry));
     if (batch.length === 0) return;
+    try {
+      if (this.options.canDeliver && !this.options.canDeliver()) return;
+    } catch (error) {
+      this.failure({ kind: "queue-observation", deliveryIds: batch.map(entry => entry.deliveryId), error });
+      return;
+    }
     this.flushing = true;
     try {
       for (const entry of batch) entry.state = "inFlight";

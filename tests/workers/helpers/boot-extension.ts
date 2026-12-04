@@ -80,9 +80,11 @@ export function makePi(flags: Record<string, boolean | string> = {}): BootedPi {
 /** A mock ExtensionContext — the second half of what a tool's `execute` receives. */
 export function ctx(overrides: Record<string, unknown> = {}) {
   return {
-    // Tests for an active turn override isIdle alongside any operation signal.
-    mode: "tui",
+    // Match Pi's default mode when no terminal UI is bound. Tests for the TUI
+    // opt in explicitly; tests for an active turn also override isIdle.
+    mode: "print",
     isIdle: () => true,
+    hasPendingMessages: () => false,
     hasUI: false,
     ui: { setStatus: vi.fn(), setWidget: vi.fn(), notify: vi.fn(), addAutocompleteProvider: vi.fn() },
     cwd: process.cwd(),

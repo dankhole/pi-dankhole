@@ -64,6 +64,7 @@ function ctx() {
   return {
     hasUI: false,
     isIdle: () => true,
+    hasPendingMessages: () => false,
     ui: { setStatus: vi.fn(), setWidget: vi.fn(), notify: vi.fn(), addAutocompleteProvider: vi.fn() },
     cwd: process.cwd(),
     model: undefined,

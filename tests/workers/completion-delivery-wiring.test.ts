@@ -639,6 +639,86 @@ describe("completion delivery to a running parent", () => {
       { deliverAs: "steer", triggerTurn: true },
     );
   });
+  it.each(["steer", "followUp"] as const)("gives a queued user %s priority over a held completion on the real host", async streamingBehavior => {
+    const runs = controllableRuns();
+    hermetic = hermeticDir({ settings: { outputTranscript: false } });
+    const faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });
+    const initialStarted = Promise.withResolvers<void>();
+    const releaseInitial = Promise.withResolvers<void>();
+    const continuationRequests: string[] = [];
+    faux.setResponses([
+      async () => {
+        initialStarted.resolve();
+        await releaseInitial.promise;
+        return fauxAssistantMessage("Initial reply");
+      },
+      context => {
+        continuationRequests.push(JSON.stringify(context.messages));
+        return fauxAssistantMessage("User continuation");
+      },
+      context => {
+        continuationRequests.push(JSON.stringify(context.messages));
+        return fauxAssistantMessage("Worker continuation");
+      },
+    ]);
+    const boundaries: { pending: boolean; sends: number }[] = [];
+    const settingsManager = SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false } });
+    const loader = new DefaultResourceLoader({
+      cwd: hermetic.dir, agentDir: getAgentDir(), settingsManager,
+      extensionFactories: [pi => {
+        vi.spyOn(pi, "exec").mockResolvedValue({ stdout: "", stderr: "", code: 0, killed: false });
+        subagentsExtension(pi);
+      }, pi => {
+        pi.on("turn_end", (_event, context) => {
+          boundaries.push({ pending: context.hasPendingMessages(), sends: send.mock.calls.length });
+        });
+      }],
+      noSkills: true, noThemes: true, noContextFiles: true, noPromptTemplates: true,
+    });
+    await loader.reload();
+    const { session } = await createAgentSession({
+      ...fauxModelBackend(faux.getModel()), cwd: hermetic.dir, model: faux.getModel(),
+      resourceLoader: loader, settingsManager, sessionManager: SessionManager.inMemory(hermetic.dir),
+    });
+    const send = vi.spyOn(session, "sendCustomMessage");
+    let prompt: Promise<void> | undefined;
+    try {
+      await session.bindExtensions({});
+      await session.getToolDefinition("Agent")!.execute(
+        "call-alpha", { prompt: "alpha", description: "alpha", run_in_background: true },
+        undefined, undefined, session.extensionRunner.createToolContext("call-alpha", undefined),
+      );
+      prompt = session.prompt("Initial prompt");
+      await initialStarted.promise;
+      await session.prompt("Queued user input", { streamingBehavior });
+      runs.settle("alpha");
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(send).not.toHaveBeenCalled();
+
+      releaseInitial.resolve();
+      await prompt;
+      await session.waitForIdle();
+
+      expect(boundaries[0]).toEqual({ pending: true, sends: 0 });
+      expect(boundaries[1]?.sends).toBe(1);
+      expect(continuationRequests).toHaveLength(2);
+      expect(continuationRequests[0]).toContain("Queued user input");
+      expect(continuationRequests[0]).not.toContain("alpha done");
+      expect(continuationRequests[1]).toContain("alpha done");
+      expect(send).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ content: expect.stringContaining("alpha done") }),
+        { deliverAs: "steer", triggerTurn: true },
+      );
+    } finally {
+      releaseInitial.resolve();
+      await session.abort();
+      await prompt;
+      await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+      session.dispose();
+      faux.unregister();
+    }
+  });
+
   it("retains a completion through the real host's retry signal gap and Esc queue cleanup", async () => {
     const runs = controllableRuns();
     hermetic = hermeticDir({ settings: { outputTranscript: false } });

@@ -27,7 +27,7 @@ Agent({
 })
 ```
 
-Top-level launches run in the background by default and return an ID. Completion is delivered to the parent at a safe turn boundary. Use `run_in_background: false` when the next step needs the result immediately. A running foreground launch automatically hands off to the background when you submit steering to the main agent and queued input becomes observable, normally on the next 80 ms presentation tick. The worker keeps running; the parent no longer waits for it. `Ctrl+B` or the viewer's `b` action also hands it off manually.
+In interactive Pi (the TUI), launches and resumes run in the background and return an ID, even if the call requests foreground execution or `backgroundByDefault` is off. Worktree preparation also runs in the background. The main agent can take your messages while a worker is preparing or running. Outside the TUI, `run_in_background: false` still requests inline output.
 
 Workers inherit parent system rules. `instructions` supplements those rules; it does not replace them. Conversation history is separate and is included only with `inherit_context: true`.
 
@@ -51,7 +51,7 @@ Descriptions need not be unique. There are no types, profile names, aliases, `(t
 | `isolated` | Disable extensions and skills; not a filesystem sandbox |
 | `inherit_context` | Include the parent conversation; default false |
 | `max_turns` | Turn ceiling; `0` means unlimited |
-| `run_in_background` | Background or blocking execution |
+| `run_in_background` | Outside the TUI only: background or blocking execution |
 | `persist_session` | Override child-session persistence |
 | `session_dir` | Optional directory for persisted sessions |
 | `output_transcript` | Override temporary `.output` transcript writing |
@@ -64,15 +64,15 @@ Resume reuses the worker's configuration and conversation. Only `prompt`, option
 ### Results and steering
 
 ```js
-get_subagent_result({ agent_id: id, wait: true })
+get_subagent_result({ agent_id: id })
 steer_subagent({ agent_id: id, message: "Also inspect password resets." })
 stop_subagent({ agent_id: id })
 Agent({ resume: id, prompt: "Investigate the first finding further." })
 ```
 
-`get_subagent_result` accepts `verbose: true` for the conversation log. Consuming a completed result suppresses a duplicate completion notification. Cancelling a wait does not cancel its background worker. Steering received during startup is queued until the session is ready.
+`get_subagent_result` accepts `verbose: true` for the conversation log. In the TUI it returns the current status or available result immediately, even with `wait: true`. Checking a running or queued worker does not consume its result; consuming a completed result suppresses a duplicate completion notification. Outside the TUI, `wait: true` still blocks, and cancelling the wait does not cancel its worker.
 
-Main-agent steering is not forwarded to workers. Automatic foreground handoff also accepts steering submitted by the question UI; follow-up input alone (`Alt+Enter`) does not request handoff. This is a best-effort public-queue observation, not a per-message delivery receipt: Pi combines steering and follow-up queues, and concurrent input handlers can make their provenance ambiguous. It does not interrupt other tools, foreground resumes or explicit `get_subagent_result` waits; those retain Pi's normal boundaries. See [host boundaries](../pi-host-boundaries.md#steering-during-worker-waits).
+Main-agent input stays with the main agent. Use Enter to steer at Pi's next tool boundary; `Alt+Enter` remains a follow-up after the parent turn. To send a message to a worker instead, use `steer_subagent` or its conversation viewer. Worker steering received during startup is queued until the session is ready. See [host boundaries](../pi-host-boundaries.md#steering-during-worker-waits).
 
 ### Stopping workers
 
@@ -114,7 +114,7 @@ Tool selection and extension loading are independent. A built-in allowlist does 
 
 A worker inherits the parent's project trust. Changing its working directory does not authorize loading that directory's project configuration. These controls are not an operating-system sandbox: a permitted shell can still run programs or write files.
 
-Only the main agent launches and controls workers. Workers do not receive delegation tools; they report further work or coordination needs to the main agent. Background completions are delivered at safe turn boundaries without waiting for sibling workers or a group timeout.
+Only the main agent launches and controls workers. Workers do not receive delegation tools; they report further work or coordination needs to the main agent. Background completions are delivered at safe turn boundaries without waiting for sibling workers or a group timeout. Already queued user messages (steering and follow-ups) go first. The completion stays saved and is delivered at the next eligible boundary after Pi's public queue clears.
 
 Extensions can be a substantial part of worker startup: inherited extensions may start their own MCP clients. Select only the extensions a task needs when that matters. This fork makes no measured latency or memory-savings claim.
 
@@ -151,7 +151,7 @@ Durability is bounded by Pi's session persistence: ephemeral sessions, pre-conve
 
 ### Worktrees
 
-`isolation: "worktree"` retains the existing temporary-worktree behavior. It cannot see uncommitted changes in the original checkout and is unsuitable for reviewing that working-tree diff.
+Pi creates a temporary worktree automatically when a worker requests `isolation: "worktree"`. Ordinary workers use the current checkout. In the TUI, the launch returns a worker ID while Git prepares the worktree. If preparation fails, the worker never starts and the failure is reported under that same ID. The worktree starts from committed files and cannot see uncommitted changes in the original checkout.
 
 **Changes in an automatic worktree are committed to a `pi-agent-*` branch on completion, and the temporary worktree is removed.** Set `worktreeIsolation: false` to disable this capability. A requested worktree that cannot be created fails rather than silently falling back; the user setting that disables the feature still prevents worktree creation.
 
@@ -165,7 +165,7 @@ Global defaults live in `<agentDir>/subagents.json` (normally `~/.pi/agent/subag
 | `maxConcurrentForeground` | `0` | Independent blocking-spawn pool; `0` is unlimited |
 | `defaultMaxTurns` | `0` | Default turn limit; `0` is unlimited |
 | `graceTurns` | `5` | Wrap-up allowance after the limit |
-| `backgroundByDefault` | `true` | Default for top-level launches |
+| `backgroundByDefault` | `true` | Default for launches and resumes outside the TUI |
 | `scopeModels` | `false` | Check explicit model choices against Pi's enabled-model list |
 | `rememberAgents` | `true` | Persist child sessions |
 | `outputTranscript` | `true` | Write temporary transcript files |

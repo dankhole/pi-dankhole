@@ -36,7 +36,7 @@ async function boot(running: boolean) {
     sessionManager.appendCustomMessageEntry(message.customType, message.content, message.display, message.details);
   });
   subagentsExtension(booted.pi);
-  const context = ctx({ sessionManager, hasPendingMessages: () => false, isIdle: () => !running, signal: running ? new AbortController().signal : undefined });
+  const context = ctx({ mode: "tui", sessionManager, hasPendingMessages: () => false, isIdle: () => !running, signal: running ? new AbortController().signal : undefined });
   await booted.lifecycle.get("session_start")({}, context);
   return { ...booted, context };
 }

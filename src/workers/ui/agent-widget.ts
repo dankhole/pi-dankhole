@@ -488,7 +488,8 @@ export class AgentWidget {
       parts.push(elapsed);
       const statsText = parts.join(" · ");
 
-      const activity = bg ? describeActivity(bg.activeTools, bg.responseText) : "thinking…";
+      const activity = a.preparingWorktree ? "preparing worktree…"
+        : bg ? describeActivity(bg.activeTools, bg.responseText) : "thinking…";
 
       runningLines.push([
         truncate(theme.fg("dim", "├─") + ` ${theme.fg("accent", frame)} ${renderAgentName(a.description, theme, { bold: true, fallbackColor: this.sectionColors() ? "text" : "muted" })} ${theme.fg("dim", "·")} ${fgPreservingNestedStyles(theme, "dim", statsText)}`),

@@ -112,7 +112,7 @@ export async function createWorktree(
     await git(pi, cwd, ["worktree", "add", "--detach", worktreePath, "HEAD"], 30000);
     return { path: worktreePath, branch, baseSha, workPath: subdir ? join(worktreePath, subdir) : worktreePath };
   } catch {
-    // If worktree creation fails, return undefined (agent runs in normal cwd)
+    // The manager reports a startup failure; never fall back to the main tree.
     return undefined;
   }
 }

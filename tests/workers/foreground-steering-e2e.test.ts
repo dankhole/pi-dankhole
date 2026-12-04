@@ -26,6 +26,7 @@ import { registerFauxProvider } from "./helpers/pi-ai.js";
 
 const MANAGER_KEY = Symbol.for("pi-subagents:manager");
 const TOOL_CALL_ID = "foreground-call";
+const RESULT_CALL_ID = "tui-result-call";
 
 function deferred() {
   let resolve!: () => void;
@@ -47,11 +48,11 @@ afterEach(async () => {
   }
 });
 
-async function boot(laterInput: (pi: ExtensionAPI) => void = () => {}) {
+async function boot(laterInput: (pi: ExtensionAPI) => void = () => {}, mode?: "tui") {
   // Drive multiple real spinner ticks without wall-clock sleeps. Provider stream
   // immediates and host promises remain real, not replaced with loop mocks.
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  const hermetic = hermeticDir({ settings: { outputTranscript: false, worktreeIsolation: false } });
+  const hermetic = hermeticDir({ settings: { outputTranscript: false, worktreeIsolation: false, backgroundByDefault: false } });
   const faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });
   const childStarted = deferred();
   let childId = "";
@@ -75,12 +76,17 @@ async function boot(laterInput: (pi: ExtensionAPI) => void = () => {}) {
     });
   });
 
+  let session: AgentSession | undefined;
   const requests: string[][] = [];
   faux.setResponses([
     fauxAssistantMessage({
       type: "toolCall", id: TOOL_CALL_ID, name: "Agent",
       arguments: { prompt: "Keep working independently", description: "held child", run_in_background: false },
     }, { stopReason: "toolUse" }),
+    ...(mode === "tui" ? [() => fauxAssistantMessage({
+      type: "toolCall", id: RESULT_CALL_ID, name: "get_subagent_result",
+      arguments: { agent_id: childId, wait: true },
+    }, { stopReason: "toolUse" })] : []),
     context => {
       requests.push(context.messages.filter(message => message.role === "user").map(message =>
         typeof message.content === "string" ? message.content : message.content.filter(part => part.type === "text").map(part => part.text).join("\n"),
@@ -95,10 +101,16 @@ async function boot(laterInput: (pi: ExtensionAPI) => void = () => {}) {
       // Keep shutdown's unrelated worktree-prune OS boundary hermetic.
       vi.spyOn(pi, "exec").mockResolvedValue({ stdout: "", stderr: "", code: 0, killed: false });
       subagentsExtension(pi);
-    }, laterInput],
+    }, laterInput, pi => {
+      if (mode !== "tui") return;
+      pi.on("tool_call", async event => {
+        if (event.toolCallId === RESULT_CALL_ID) {
+          await session!.prompt("redirect main while the worker runs", { streamingBehavior: "steer" });
+        }
+      });
+    }],
     noExtensions: true, noSkills: true, noThemes: true, noContextFiles: true, noPromptTemplates: true,
   });
-  let session: AgentSession | undefined;
   let parentPrompt: Promise<void> | undefined;
   cleanup = async () => {
     try {
@@ -117,7 +129,7 @@ async function boot(laterInput: (pi: ExtensionAPI) => void = () => {}) {
     ...fauxModelBackend(faux.getModel()), cwd: hermetic.dir, model: faux.getModel(),
     resourceLoader: loader, settingsManager, sessionManager: SessionManager.inMemory(hermetic.dir),
   }));
-  await session.bindExtensions({});
+  await session.bindExtensions({ mode });
   parentPrompt = session.prompt("Start a foreground worker");
   await childStarted.promise;
   await new Promise<void>(resolve => setImmediate(resolve));
@@ -132,11 +144,30 @@ async function boot(laterInput: (pi: ExtensionAPI) => void = () => {}) {
     expect(faux.state.callCount).toBe(1);
     expect(session!.isIdle).toBe(false);
   };
-  expectForegroundWait();
+  if (mode !== "tui") expectForegroundWait();
   return { session, parentPrompt, faux, requests, record, toolResults, expectForegroundWait, finishChild: () => finishChild!(), childSignal };
 }
 
-describe("foreground steering through the real host agent loop", () => {
+describe("worker waits through the real host agent loop", () => {
+  it("processes TUI steering despite requests to launch in the foreground and wait for the result", async () => {
+    const h = await boot(undefined, "tui");
+    try {
+      // Bound the assertion independently of worker settlement: neither tool may
+      // hold up the next model turn, even though the child is still gated.
+      await vi.waitFor(() => expect(h.session.getLastAssistantText()).toBe("Parent received the queued input"));
+      await h.parentPrompt;
+      expect(h.requests).toEqual([["Start a foreground worker", "redirect main while the worker runs"]]);
+      expect(h.toolResults()).toHaveLength(1);
+      expect(h.session.messages).toContainEqual(expect.objectContaining({
+        role: "toolResult", toolCallId: RESULT_CALL_ID, isError: false,
+        content: expect.arrayContaining([expect.objectContaining({ type: "text", text: expect.stringContaining("Status: running") })]),
+      }));
+      expect(h.record()).toMatchObject({ status: "running", isBackground: true });
+      expect(h.childSignal?.aborted).toBe(false);
+    } finally {
+      h.finishChild();
+    }
+  });
   it("waits for later input transforms to queue, then releases main while the child keeps running", async () => {
     const entered = deferred();
     const release = deferred();

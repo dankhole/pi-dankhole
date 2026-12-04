@@ -88,27 +88,28 @@ just a process-global transport cache.
 
 ## Steering during worker waits
 
-Pi 1.4.0 processes steering after the current assistant response's tool batch
-returns, not concurrently with an unfinished tool call. Input hooks run before
-the host finishes all input handlers and queues the message. Waking a foreground
-worker call directly from an input hook can therefore start a parent request
-before a slow later handler finishes transforming or consuming the input.
+Pi processes steering at tool boundaries, not concurrently with an unfinished
+tool call. In the TUI, the extension therefore does not wait for worker
+execution: `Agent` launches and resumes are detached, and
+`get_subagent_result` returns available status or output even with `wait: true`.
+The host still owns input processing and delivery; the extension does not
+intercept, resend or forward messages. This does not interrupt unrelated tools
+or bypass launch validation. Interactive worktree preparation runs in the
+background; a setup failure is reported for the returned worker ID without
+starting the worker in the main checkout.
 
-For foreground worker launches, this extension snapshots the existing handoff
-callbacks on steering input, then uses the already-running 80 ms presentation
-tick to check public `hasPendingMessages()` before handing those same calls to
-the background. No input is intercepted, resent or forwarded to a worker, and
-the worker's session and in-flight work are preserved. No separate polling timer
-is added. Follow-ups alone do not arm this handoff; unavailable queue observation
-leaves the foreground wait intact.
+Completion delivery also checks `hasPendingMessages()` before trying to send.
+Already queued steers and follow-ups go first, and the result stays captured
+until the next eligible boundary. This is not a host-wide priority guarantee:
+input that hasn't reached the public queue yet cannot block a send, and a
+notification already handed to Pi cannot be recalled.
 
-This is best effort, not a causal input acknowledgement: the public queue
-combines steers and follow-ups. Existing queued messages and concurrent input
-handlers can make the triggering message ambiguous. A strict post-preflight
-contract would require a host queued-input acknowledgement event. Foreground
-resumes, explicit result waits and unrelated tools are not automatically
-released by this launch-only handoff. Manual `Ctrl+B` remains available for
-supported foreground launches. No installed-host patch is made.
+Non-TUI callers can still explicitly wait for results. For non-TUI foreground
+launches that accept steering, the existing best-effort handoff observes public
+`hasPendingMessages()` after an input hook, on the 80 ms presentation tick.
+This avoids waking the parent before later input handlers finish in the usual
+case, but combined steering/follow-up queues are not a per-message receipt.
+No installed-host patch is made.
 
 ## Runtime handoff
 

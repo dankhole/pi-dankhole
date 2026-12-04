@@ -103,7 +103,7 @@ async function spawnBackground(tools: Map<string, any>): Promise<{ id: string; q
 }
 
 describe("get_subagent_result wait:true on a queued agent", () => {
-  it("waits through queue start and returns the result (no 'still running')", async () => {
+  it("returns queued status immediately in the TUI and waits through queue start outside it", async () => {
     const { pi, tools, lifecycle } = makePi();
     subagentsExtension(pi);
     // A result-wait tool runs inside a busy parent turn. Completions remain
@@ -120,7 +120,15 @@ describe("get_subagent_result wait:true on a queued agent", () => {
     }
     expect(queuedId, "expected to hit the concurrency limit within 20 spawns").toBeDefined();
 
-    // wait:true on the QUEUED agent — must not return "still running".
+    const tuiWait = tools.get("get_subagent_result").execute(
+      "tui-status", { agent_id: queuedId, wait: true }, undefined, undefined, { ...ctx(), mode: "tui" },
+    );
+    // No worker has been allowed to finish or free a slot yet.
+    const status = await Promise.race([tuiWait.then(textOf), flush().then(() => "still blocked")]);
+    expect(status).toContain("Status: queued");
+    expect(status).toContain("Completion will be delivered automatically.");
+
+    // Outside the TUI, wait:true keeps its blocking result contract.
     const waitPromise = tools
       .get("get_subagent_result")
       .execute("tc-wait", { agent_id: queuedId, wait: true }, undefined, undefined, ctx());
@@ -165,6 +173,11 @@ describe("get_subagent_result wait:true on a queued agent", () => {
     );
 
     const { id } = await spawnBackground(tools);
+    const status = await tools.get("get_subagent_result").execute(
+      "tui-status", { agent_id: id, wait: true }, undefined, undefined, { ...ctx(), mode: "tui" },
+    );
+    expect(textOf(status)).toContain("Status: running");
+    expect(textOf(status)).not.toContain("Use wait: true");
     const controller = new AbortController();
     const removeListener = vi.spyOn(controller.signal, "removeEventListener");
     const waitOutcome = tools

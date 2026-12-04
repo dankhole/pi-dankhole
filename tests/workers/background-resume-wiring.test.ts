@@ -147,10 +147,13 @@ describe("Agent tool — background resume wiring", () => {
   // an agent the caller has already detached from. A detached resume that
   // forwarded it would die on Esc while background spawns from the same turn
   // kept running.
-  it("does not tie the detached run to the tool-call signal", async () => {
+  it.each([
+    { mode: "print", background: true },
+    { mode: "tui", background: false },
+  ])("detaches a $mode resume (run_in_background: $background) from the parent signal", async ({ mode, background }) => {
     const { pi, tools, lifecycle } = makePi();
     subagentsExtension(pi);
-    const ctx = makeCtx(cwd);
+    const ctx = { ...makeCtx(cwd), mode };
     const id = await spawnSettled(tools, ctx);
 
     let runSignal: AbortSignal | undefined;
@@ -160,14 +163,15 @@ describe("Agent tool — background resume wiring", () => {
     });
 
     const toolAbort = new AbortController();
-    await tools.get("Agent").execute(
+    const result = await tools.get("Agent").execute(
       "resume-call",
-      { prompt: "keep going", description: "Keep going", resume: id, run_in_background: true },
+      { prompt: "keep going", description: "Keep going", resume: id, run_in_background: background },
       toolAbort.signal,
       undefined,
       ctx,
     );
 
+    expect(result.details).toMatchObject({ status: "background", agentId: id });
     expect(runSignal).toBeDefined();
     expect(runSignal!.aborted).toBe(false);
 
