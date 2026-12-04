@@ -34,7 +34,7 @@ This request-local hook preserves dynamic tool guidance, documentation, project 
 
 ## Development
 
-Requires Node.js 22.19+; local development and compatibility checks target Pi **1.7.0**. Pi supplies host modules at runtime; the pinned development dependencies do not update your installed Pi. The interface was also tested on Pi **1.5.2** and **1.4.0**.
+Requires Node.js 22.19+; local development and compatibility checks target Pi **1.8.0**. Pi supplies host modules at runtime; the pinned development dependencies do not update your installed Pi. The interface was previously tested on Pi **1.5.2** and **1.4.0**.
 
 ```sh
 npm ci --ignore-scripts
@@ -46,7 +46,7 @@ npm run typecheck
 
 **Use targeted tests for normal changes.** See [testing guidance](docs/testing.md) for exact commands, affected-consumer coverage, and when to broaden validation. Documentation-only edits need no test run. `npm run build` emits distributable files; it is not an additional routine test gate. `npm run migration:status` is only relevant to source reconciliation.
 
-`npm run check` remains the explicit full check: lint, typecheck, all worker/package Vitest suites, then all interface Node suites. Reserve it for cross-cutting changes, release validation, or an explicit full-suite request; do not automatically run it after focused tests. Tests use synthetic model responses or UI fixtures, not live provider calls. Interface tests use the Pi installation on PATH unless `PI_PACKAGE_DIR` points at another Pi package root.
+`npm run check` remains the explicit full check: lint, typecheck, all worker/package Vitest suites, then all interface Node suites. Reserve it for cross-cutting changes, release validation, or an explicit full-suite request; do not automatically run it after focused tests. Tests use synthetic model responses or UI fixtures, not live provider calls. Interface tests use the pinned Pi development host, not the `pi` executable on PATH. Set `PI_PACKAGE_DIR` to another Pi package root to test an alternate interface host.
 
 Performance changes and their validation are described in [extension performance](docs/performance.md). `npm run bench:interface` runs repeatable synthetic panel/pinning and text-transform CPU benchmarks; it does not measure end-to-end input latency.
 

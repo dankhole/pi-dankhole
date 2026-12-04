@@ -407,7 +407,10 @@ describe("completion delivery to a running parent", () => {
     timeout.mockRestore();
   });
 
-  it("diagnoses the actual extension widget/fleet timers without claiming to measure the host spinner", async () => {
+  it.each([
+    { fleetView: false, widgetMode: "all", timers: "widget80ms=1, fleet200ms=0" },
+    { fleetView: true, widgetMode: "off", timers: "widget80ms=0, fleet200ms=1" },
+  ])("diagnoses $timers without claiming to measure the host spinner", async ({ fleetView, widgetMode, timers }) => {
     vi.useFakeTimers();
     const runs = controllableRuns();
     const original = vi.mocked(runAgent).getMockImplementation()!;
@@ -415,12 +418,12 @@ describe("completion delivery to a running parent", () => {
       options.onSessionCreated?.({ dispose: vi.fn(), messages: [] } as unknown as AgentSession);
       return original(context, prompt, options);
     });
-    const b = await boot();
+    const b = await boot({ fleetView, widgetMode });
     b.parentCtx.ui.onTerminalInput = vi.fn(() => vi.fn());
     await b.lifecycle.get("tool_execution_start")({}, b.parentCtx);
     await spawn(b, b.parentCtx, "timer task");
     await b.commands.get("agents").handler("diagnostics", b.parentCtx);
-    expect(b.parentCtx.ui.notify).toHaveBeenLastCalledWith(expect.stringContaining("widget80ms=1, fleet200ms=1, foreground80ms=0"), "info");
+    expect(b.parentCtx.ui.notify).toHaveBeenLastCalledWith(expect.stringContaining(`${timers}, foreground80ms=0`), "info");
     expect(b.parentCtx.ui.notify.mock.lastCall[0]).toContain("Host spinner not measured");
     runs.settle("timer task");
     await vi.advanceTimersByTimeAsync(4_000); // Finished fleet row has now aged out.

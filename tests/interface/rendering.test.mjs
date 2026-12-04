@@ -1,15 +1,14 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { after, test } from "node:test";
+import { piPackageDir as root } from "./pi-package-dir.mjs";
 
 // Use the installed Pi runtime, not a mock renderer. Override for a different installation.
-const root = process.env.PI_PACKAGE_DIR ?? resolve(dirname(realpathSync(execFileSync("which", ["pi"], { encoding: "utf8" }).trim())), "../..");
 const requirePi = createRequire(join(root, "package.json"));
 const fromPi = path => import(pathToFileURL(join(root, path)).href);
 const scratch = mkdtempSync(join(tmpdir(), "pi-compact-tools-test-"));

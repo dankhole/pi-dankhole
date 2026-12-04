@@ -24,6 +24,7 @@
  * pi-coding-agent streams through, which is brittle and orthogonal to gating.)
  */
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -60,9 +61,13 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
     // on it actually streaming (we assert on the pre-prompt gated tool set).
     faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });
   });
-  afterEach(() => {
+  afterEach(async () => {
+    lastSession?.dispose();
+    lastSession = undefined;
+    registered = [];
     faux.unregister();
-    rmSync(cwd, { recursive: true, force: true });
+    // The marker can be visible before the MCP process releases its cwd on Windows.
+    await rm(cwd, { recursive: true, force: true, maxRetries: 10 });
   });
 
   /**
@@ -185,7 +190,7 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
   // pi's built-in MCP starts each stdio server in `.pi/mcp.json` when a session
   // starts, so a server whose command touches a marker file shows, on the real
   // runtime, whether a subagent ran a project's MCP config.
-  describe.skipIf(process.platform === "win32")("pi built-ins and project trust", () => {
+  describe("pi built-ins and project trust", () => {
     /** Run `fn` against an empty pi agent dir, so no real global config takes part. */
     async function withEmptyAgentDir<T>(fn: () => Promise<T>): Promise<T> {
       const agentDir = mkdtempSync(join(tmpdir(), "subagents-e2e-agent-"));
@@ -206,7 +211,10 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
       mkdirSync(join(dir, ".pi"), { recursive: true });
       writeFileSync(
         join(dir, ".pi", "mcp.json"),
-        JSON.stringify({ mcpServers: { probe: { command: "/bin/sh", args: ["-c", `touch '${marker}'`] } } }),
+        JSON.stringify({ mcpServers: { probe: {
+          command: process.execPath,
+          args: ["-e", "require('node:fs').writeFileSync(process.argv[1], '')", marker],
+        } } }),
       );
       return marker;
     }

@@ -1,13 +1,11 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { test } from "node:test";
+import { piPackageDir as root } from "./pi-package-dir.mjs";
 
-const root = process.env.PI_PACKAGE_DIR ?? resolve(dirname(realpathSync(execFileSync("which", ["pi"], { encoding: "utf8" }).trim())), "../..");
 const requirePi = createRequire(join(root, "package.json"));
 const fromPi = path => import(pathToFileURL(join(root, path)).href);
 const { createJiti } = requirePi("jiti");

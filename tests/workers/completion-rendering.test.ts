@@ -52,6 +52,38 @@ describe("registered completion cards", () => {
     }
   });
 
+  it("refreshes both worker view settings immediately after either changes", async () => {
+    boot();
+    const { host } = registrations.at(-1)!;
+    let selected = "fleetView";
+    const handleInput = SettingsList.prototype.handleInput;
+    vi.spyOn(SettingsList.prototype, "handleInput").mockImplementation(function (data) {
+      this.selectItem(selected);
+      handleInput.call(this, data);
+    });
+    const context = ctx({ hasUI: true, ui: {
+      select: vi.fn().mockResolvedValueOnce("Settings").mockResolvedValue(undefined),
+      notify: vi.fn(),
+      custom: vi.fn(async (factory: (tui: object, theme: Theme, keys: object, done: () => void) => Component) => {
+        const component = factory({}, getThemeByName("dark") as Theme, {}, () => {});
+        const lines = () => plain(component.render(120)).join("\n");
+        expect(lines()).toMatch(/Fleet view +off\b/);
+        expect(lines()).toMatch(/Widget +background\b/);
+
+        component.handleInput?.(" ");
+        expect(lines()).toMatch(/Fleet view +on\b/);
+        expect(lines()).toMatch(/Widget +off\b/);
+
+        selected = "widgetMode";
+        component.handleInput?.(" ");
+        expect(lines()).toMatch(/Widget +all\b/);
+        expect(lines()).toMatch(/Fleet view +off\b/);
+      }),
+    } });
+    await host.commands.get("agents").handler("", context);
+    expect(context.ui.custom).toHaveBeenCalledTimes(1);
+  });
+
   it("updates retained cards only from their owning registrar's live cost setting", async () => {
     const firstRenderer = boot();
     const firstHost = registrations.at(-1)!.host;

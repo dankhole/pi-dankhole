@@ -30,14 +30,13 @@ npm run typecheck
 
 Vitest paths are filters: verify the selected files/count in its output. Node options belong **before** file paths. Do not append file paths to `npm run test:interface -- …`: its script already expands `tests/interface/*.test.mjs`, so that does not narrow the run. Do not use `npm test -- …` to select tests across both runners.
 
-Tests normally use fake model responses, fixtures, and temporary directories; no live provider calls are needed. Keep `PI_E2E_LIVE` unset or set to `0` (for example, `PI_E2E_LIVE=0 npm run test:workers -- tests/workers/completion-outbox.test.ts`): truthy values opt some worker suites into real provider calls, including a smoke test with a 600-second allowance. Interface tests use the real Pi loader/components, not just mocks. They find Pi on PATH, or accept `PI_PACKAGE_DIR` pointing to the coding-agent package root. To select the pinned development host explicitly:
+Tests normally use fake model responses, fixtures, and temporary directories; no live provider calls are needed. Keep `PI_E2E_LIVE` unset or set to `0` (for example, `PI_E2E_LIVE=0 npm run test:workers -- tests/workers/completion-outbox.test.ts`): truthy values opt some worker suites into real provider calls, including a smoke test with a 600-second allowance. Interface tests use the real Pi loader/components, not just mocks. By default both test runners use the repository's pinned Pi host, even if the `pi` executable on PATH is a different version. To check another interface host, set `PI_PACKAGE_DIR` to the absolute path of its coding-agent package root:
 
 ```sh
-PI_PACKAGE_DIR="$PWD/node_modules/@earendil-works/pi-coding-agent" \
-  node --test tests/interface/palette.test.mjs
+PI_PACKAGE_DIR=/absolute/path/to/pi-coding-agent node --test tests/interface/palette.test.mjs
 ```
 
-The default installed host and pinned development host are not necessarily identical. Record the host when investigating a host-sensitive failure or comparing timings; don't silently switch hosts to get a passing result.
+Record the host when investigating a host-sensitive failure or comparing timings; don't silently switch hosts to get a passing result.
 
 ## Selecting coverage
 

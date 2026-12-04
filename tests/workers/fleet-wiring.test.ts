@@ -9,7 +9,7 @@
  * and that `session_shutdown` tears it down. runAgent is mocked (no LLM); the
  * manager, settings load, completion routing, and lifecycle handlers are real.
  */
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -108,6 +108,7 @@ describe("FleetView wiring (real extension lifecycle)", () => {
   });
 
   it("registers the belowEditor widget once a spawned agent has a session, then clears it on shutdown", async () => {
+    writeFileSync(join(agentDir, "subagents.json"), JSON.stringify({ fleetView: true }));
     vi.mocked(runAgent).mockResolvedValue({
       responseText: "done",
       session: { dispose: vi.fn() } as any,

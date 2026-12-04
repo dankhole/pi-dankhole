@@ -87,6 +87,9 @@ describe("worker reopen and model provenance (real sessions)", () => {
     });
 
     expect(reopened.failure).toBeUndefined();
+    // Pi 1.8 distinguishes the opened file from the directory to use for new sessions.
+    expect(reopened.session.sessionManager.getSessionFile()).toBe(snapshot);
+    expect(reopened.session.sessionManager.getCustomSessionDir()).toBe(config.sessionDir);
     const reopenedUsers = userMessages(reopened.session);
     expect(reopenedUsers).toEqual(userMessages(first.session));
     expect(reopenedUsers).toEqual([initialUsers[0], "Continue the task"]);

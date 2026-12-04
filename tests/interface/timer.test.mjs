@@ -1,13 +1,12 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { piPackageDir as root } from "./pi-package-dir.mjs";
 
 // Exercise registration through Pi's actual TypeScript extension loader.
-const root = process.env.PI_PACKAGE_DIR ?? resolve(dirname(realpathSync(execFileSync("which", ["pi"], { encoding: "utf8" }).trim())), "../..");
 const { loadExtensions } = await import(pathToFileURL(join(root, "dist/core/extensions/loader.js")).href);
 const scratch = mkdtempSync(join(tmpdir(), "pi-chat-timer-test-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));

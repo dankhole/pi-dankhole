@@ -6,7 +6,7 @@ The worker module migrated from the local plain-worker fork of `@tintinweb/pi-su
 
 ## Running locally
 
-Development and compatibility checks target Pi **1.7.0** using repository-local development dependencies; requires Node.js 22.19 or newer. Installing these dependencies does not update the Pi executable on your PATH. The combined package is configured globally. The worker-only command below is for an isolated Pi configuration without the combined package or old standalone extensions—never load both registrations together.
+Development and compatibility checks target Pi **1.8.0** using repository-local development dependencies; requires Node.js 22.19 or newer. Installing these dependencies does not update the Pi executable on your PATH. The combined package is configured globally. The worker-only command below is for an isolated Pi configuration without the combined package or old standalone extensions—never load both registrations together.
 
 ```sh
 pi -e ./src/workers/index.ts

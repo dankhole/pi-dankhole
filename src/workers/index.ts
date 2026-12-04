@@ -960,6 +960,7 @@ export default function (pi: ExtensionAPI) {
     (mode) => chooseViewerMarkdown(mode, currentCtx as unknown as ExtensionCommandContext | undefined),
     getFullscreenScrollbar, backgroundActionFor);
   let fleetViewEnabled = false;
+  fleet.setEnabled(fleetViewEnabled);
   function isFleetViewEnabled(): boolean { return fleetViewEnabled; }
   function setFleetViewEnabled(b: boolean): void {
     fleetViewEnabled = b;
@@ -2437,6 +2438,8 @@ Terse command-style prompts produce shallow, generic work.
         getSettingsListTheme(),
         (id, newValue) => {
           applyValue(id, newValue);
+          if (id === "fleetView") list.updateValue("widgetMode", getWidgetMode());
+          if (id === "widgetMode") list.updateValue("fleetView", isFleetViewEnabled() ? "on" : "off");
         },
         () => done(undefined as undefined),
       );

@@ -7,6 +7,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runInChildSessionContext } from "../../src/workers/child-context.js";
 import { ctx } from "../workers/helpers/boot-extension.js";
 
+// A cold Pi loader transpiles the full extension; under parallel Windows test
+// load this took 5–7 seconds, while the same assertions passed in isolation.
+vi.setConfig({ testTimeout: 15_000 });
+
 const packageRoot = fileURLToPath(new URL("../../", import.meta.url));
 const managerKey = Symbol.for("pi-subagents:manager");
 let scratch: string;
