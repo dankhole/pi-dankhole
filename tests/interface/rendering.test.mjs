@@ -547,15 +547,17 @@ test("invalid consecutive grouping settings leave native rendering in place", as
   } finally { rmSync(path, { force: true }); }
 });
 
-test("new UI settings default on and persist independently", async () => {
+test("UI settings keep their defaults and persist independently", async () => {
   const path = join(scratch, "compact-tools.json");
   try {
-    for (const [label, steps, key] of [
-      ["Powerline input and status", 5, "powerlineStatus"],
-      ["Interactive questions", 7, "questionUI"],
-      ["Code block panels", 8, "textBlockPanels"],
-      ["Conversation panels", 9, "assistantPanels"],
-      ["Collapse finished thinking", 10, "collapseThinking"],
+    for (const [label, steps, key, enabled] of [
+      ["Show elapsed time", 4, "showChatTimer", false],
+      ["Powerline input and status", 5, "powerlineStatus", true],
+      ["Interactive questions", 7, "questionUI", true],
+      ["Code block panels", 8, "textBlockPanels", true],
+      ["Conversation panels", 9, "assistantPanels", true],
+      ["Collapse finished thinking", 10, "collapseThinking", true],
+      ["Show input/output token totals", 13, "showTokenTotals", false],
     ]) {
       let reloaded = false;
       await extension.commands.get("dankhole").handler("", {
@@ -564,7 +566,7 @@ test("new UI settings default on and persist independently", async () => {
           notify: message => assert.fail(message),
           custom: factory => new Promise(resolve => {
             const component = factory({ requestRender() {} }, themeModule.theme, {}, resolve);
-            assert.match(plain(component).join("\n"), new RegExp(`${label}.*on`));
+            assert.match(plain(component).join("\n"), new RegExp(`${label} +${enabled ? "on" : "off"}`));
             for (let index = 0; index < steps; index++) component.handleInput("\x1b[B");
             component.handleInput("\r");
             component.handleInput("\x1b");
@@ -573,7 +575,7 @@ test("new UI settings default on and persist independently", async () => {
       });
       assert.equal(reloaded, true);
       const settings = JSON.parse(readFileSync(path, "utf8"));
-      assert.equal(settings[key], false);
+      assert.equal(settings[key], !enabled);
       assert.equal(settings[key === "powerlineStatus" ? "questionUI" : "powerlineStatus"], true);
       rmSync(path);
     }
@@ -631,7 +633,7 @@ test("invalid compaction countdown cutoffs fail safely without rewriting setting
 test("invalid new UI settings fail open without rewriting the config", async () => {
   const path = join(scratch, "compact-tools.json");
   try {
-    for (const key of ["powerlineStatus", "showCodexUsage", "questionUI", "textBlockPanels", "assistantPanels", "collapseThinking"]) {
+    for (const key of ["powerlineStatus", "showTokenTotals", "showCodexUsage", "questionUI", "textBlockPanels", "assistantPanels", "collapseThinking"]) {
       const raw = JSON.stringify({ [key]: "on" });
       writeFileSync(path, raw);
       const invalid = await load();

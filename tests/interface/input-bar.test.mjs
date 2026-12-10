@@ -23,7 +23,7 @@ const sourcePath = resolve(dirname(fileURLToPath(import.meta.url)), "../../src/s
 const extensionPath = join(scratch, "input-test.ts");
 // Pi's fake-cursor protocol is resolved by TUI rather than standard ANSI stripping.
 const plainInput = line => stripVTControlCharacters(line.replaceAll(CURSOR_MARKER, "").replaceAll(/\x1b_pi:\/?fc\x07/g, ""));
-writeFileSync(extensionPath, `import { registerStatusLine } from ${JSON.stringify(sourcePath)};\nexport default pi => registerStatusLine({ ...pi, getAllTools: () => [], getThinkingLevel: () => "high" }, true);\n`);
+writeFileSync(extensionPath, `import { registerStatusLine } from ${JSON.stringify(sourcePath)};\nexport default pi => registerStatusLine({ ...pi, getAllTools: () => [], getThinkingLevel: () => "high" }, true, { showTokenTotals: true });\n`);
 async function emit(extension, name, ctx, fields = {}) {
   for (const handler of extension.handlers.get(name) ?? []) await handler({ type: name, ...fields }, ctx);
 }
@@ -33,13 +33,13 @@ function environment(t, values) {
   set(values); t.after(() => set(saved));
 }
 const awakeExtensionPath = join(scratch, "awake-input-test.ts");
-writeFileSync(awakeExtensionPath, `import { registerStatusLine } from ${JSON.stringify(sourcePath)};\nexport default pi => registerStatusLine({ ...pi, getThinkingLevel: () => "high" }, true, true);\n`);
+writeFileSync(awakeExtensionPath, `import { registerStatusLine } from ${JSON.stringify(sourcePath)};\nexport default pi => registerStatusLine({ ...pi, getThinkingLevel: () => "high" }, true, { keepAwake: true, showTokenTotals: true });\n`);
 async function fixture(t, keepAwake = false, compactionNoticePercent, codexWindows) {
   let path = keepAwake ? awakeExtensionPath : extensionPath;
   if (compactionNoticePercent !== undefined || codexWindows !== undefined) {
     path = join(scratch, codexWindows ? "codex-input-test.ts" : `cutoff-${compactionNoticePercent}-${keepAwake}.ts`);
     const readUsage = codexWindows ? `async () => ${JSON.stringify(codexWindows)}` : "undefined";
-    writeFileSync(path, `import { registerStatusLine } from ${JSON.stringify(sourcePath)};\nexport default pi => registerStatusLine({ ...pi, getThinkingLevel: () => "high" }, true, ${keepAwake}, ${compactionNoticePercent}, ${codexWindows !== undefined}, ${readUsage});\n`);
+    writeFileSync(path, `import { registerStatusLine } from ${JSON.stringify(sourcePath)};\nexport default pi => registerStatusLine({ ...pi, getThinkingLevel: () => "high" }, true, { keepAwake: ${keepAwake}, compactionNoticePercent: ${compactionNoticePercent}, showCodexUsage: ${codexWindows !== undefined}, showTokenTotals: true, readUsage: ${readUsage} });\n`);
   }
   const { extensions, errors, runtime } = await loadExtensions([path], scratch);
   const settings = {};

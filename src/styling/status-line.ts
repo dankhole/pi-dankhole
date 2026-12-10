@@ -40,11 +40,19 @@ function subscription(ctx: ExtensionContext): boolean {
     && ctx.modelRegistry.getProvider(ctx.model.provider)?.auth.oauth?.isSubscription === true;
 }
 
+interface StatusLineOptions {
+  keepAwake?: boolean;
+  compactionNoticePercent?: number;
+  showTokenTotals?: boolean;
+  showCodexUsage?: boolean;
+  readUsage?: typeof readCodexUsage;
+}
+
 /** Compact input/footer composition inspired by jwu/pi-powerline; provenance in vendor/powerline. */
-export function registerStatusLine(
-  pi: ExtensionAPI, enabled: boolean, keepAwake = false, compactionNoticePercent = 20,
+export function registerStatusLine(pi: ExtensionAPI, enabled: boolean, {
+  keepAwake = false, compactionNoticePercent = 20, showTokenTotals = false,
   showCodexUsage = false, readUsage = readCodexUsage,
-): void {
+}: StatusLineOptions = {}): void {
   if (!enabled) return;
 
   let context: ExtensionContext | undefined;
@@ -182,8 +190,10 @@ export function registerStatusLine(
           const text = `${Math.ceil(compactRemaining)}% to compact`;
           add(compactRemaining < 10 ? fg("error", text) : compactRemaining < 30 ? fg("warning", text) : paint(theme, "context", text), 84);
         }
-        if (totals.input) add(paint(theme, "input", `${plain ? "in:" : "↑"}${formatTokens(totals.input)}`), 50);
-        if (totals.output) add(paint(theme, "output", `${plain ? "out:" : "↓"}${formatTokens(totals.output)}`), 50);
+        if (showTokenTotals) {
+          if (totals.input) add(paint(theme, "input", `${plain ? "in:" : "↑"}${formatTokens(totals.input)}`), 50);
+          if (totals.output) add(paint(theme, "output", `${plain ? "out:" : "↓"}${formatTokens(totals.output)}`), 50);
+        }
         const sub = subscription(current);
         if (totals.cost || sub) add(paint(theme, "cost", `${sub ? "~" : ""}$${totals.cost.toFixed(0)}`), 60);
         if (codex && model?.provider === "openai-codex" && sub) {

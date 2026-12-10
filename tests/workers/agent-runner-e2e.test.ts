@@ -28,6 +28,7 @@ import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { extensionCanonicalName, runAgent } from "../../src/workers/agent-runner.js";
 import type { AgentConfig } from "../../src/workers/types.js";
@@ -62,7 +63,10 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
     faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });
   });
   afterEach(async () => {
-    lastSession?.dispose();
+    if (lastSession) {
+      await lastSession.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+      lastSession.dispose();
+    }
     lastSession = undefined;
     registered = [];
     faux.unregister();
@@ -77,7 +81,7 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
   /** Every tool the last session registered, active or not — set by `activeToolsFor`. */
   let registered: string[] = [];
   /** The last session `activeToolsFor` built — set alongside `registered`. */
-  let lastSession: any;
+  let lastSession: AgentSession | undefined;
 
   async function activeToolsFor(
     cfg: Partial<AgentConfig>,
@@ -238,8 +242,12 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
       // Positive control: proves the marker shows a started server, so the
       // negative tests below can't pass just because nothing ever starts.
       const marker = writeMcpConfig(cwd);
-      await withEmptyAgentDir(() => activeToolsFor({ extensions: true }, true));
-      expect(await started(marker)).toBe(true);
+      await withEmptyAgentDir(async () => {
+        await activeToolsFor({ extensions: true }, true);
+        // Pi starts stdio servers in the background; under full-suite load a
+        // Windows Node process can take longer to launch than the absence probe.
+        await vi.waitFor(() => expect(existsSync(marker)).toBe(true), { timeout: 10_000, interval: 50 });
+      });
     });
 
     it("an untrusted project's .pi/mcp.json never runs in the subagent", async () => {
@@ -344,9 +352,9 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
       expect(active).toContain("codemode");
       expect(registered).not.toContain("mcp__lazy__lookup"); // the server has not connected yet
       (globalThis as { __lazyMcpConnect?: () => void }).__lazyMcpConnect?.();
-      expect(lastSession.getAllTools().map((t: { name: string }) => t.name)).toContain("mcp__lazy__lookup");
-      expect(lastSession.getActiveToolNames()).toContain("codemode");
-      expect(lastSession.getActiveToolNames()).not.toContain("tool_search");
+      expect(lastSession?.getAllTools().map(t => t.name)).toContain("mcp__lazy__lookup");
+      expect(lastSession?.getActiveToolNames()).toContain("codemode");
+      expect(lastSession?.getActiveToolNames()).not.toContain("tool_search");
     });
 
     it("an ext: allowlist that names no bridge keeps codemode out, as pi's --tools does", async () => {

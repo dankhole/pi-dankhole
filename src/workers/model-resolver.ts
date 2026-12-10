@@ -6,6 +6,7 @@ export interface ModelEntry {
   id: string;
   name: string;
   provider: string;
+  rank?: number;
 }
 
 export interface ModelRegistry {
@@ -62,7 +63,8 @@ export function resolveModel(
   const normalize = (s: string) => s.toLowerCase().replace(/\./g, "-");
   const query = normalize(input);
 
-  // Score each model: prefer exact id match > id contains > name contains > provider+id contains
+  // Keep exact ID matches ahead of fuzzy ones. As in Pi 1.9, prefer lower
+  // ranks among fuzzy matches so a preset wins over its cache copy or draft.
   let bestMatch: ModelEntry | undefined;
   let bestScore = 0;
 
@@ -89,7 +91,13 @@ export function resolveModel(
       score = 20; // all parts present somewhere
     }
 
-    if (score > bestScore) {
+    if (score === 0) continue;
+    const exact = score === 100;
+    const bestExact = bestScore === 100;
+    const rank = m.rank ?? 0;
+    const bestRank = bestMatch?.rank ?? 0;
+    if (!bestMatch || (exact && !bestExact) ||
+      (!exact && !bestExact && (rank < bestRank || (rank === bestRank && score > bestScore)))) {
       bestScore = score;
       bestMatch = m;
     }

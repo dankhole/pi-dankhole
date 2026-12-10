@@ -275,11 +275,9 @@ export class AgentWidget {
     /**
      * Read live at render time, like `mode`. Whether running agents name the
      * model driving them and the thinking level it is running at. Defaults to
-     * off — the extension supplies the user's `showModel` setting — because the
-     * same pair is on the tool result and in the
-     * conversation viewer unconditionally.
+     * on; the extension supplies the user's `showModel` setting.
      */
-    private showModel: () => boolean = () => false,
+    private showModel: () => boolean = () => true,
     /** Opt-in field colors, read live so a settings change needs no restart. */
     private sectionColors: () => boolean = () => false,
   ) {}

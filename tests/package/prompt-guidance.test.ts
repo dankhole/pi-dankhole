@@ -63,6 +63,7 @@ describe("request-local default prompt guidance", () => {
     const messages: AgentMessage[] = freeze([
       system(rules, { content: "Opaque text stays", sections: {
         rules, docs: concise, skills: concise, project_context: concise, other_extension: concise,
+        codemode: "Use api() to find fixture tools", mcp_servers: "A server still listed outside Codemode",
       }, toolsAdded: [{ name: "read", description: "reader", parameters: Type.Object({}) }] }),
       { role: "user", content: concise, timestamp: 2 },
       system(wrap("- New dynamic tool rule", concise), { timestamp: 3, toolsRemoved: [{ name: "read" }] }),

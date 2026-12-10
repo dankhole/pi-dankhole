@@ -9,8 +9,8 @@
  * pi's own `executeToolCallsParallel` dispatch them through `Promise.all`.
  *
  * Overlap is measured, not inferred: each child's faux model call increments an
- * in-flight counter, holds for a real interval, then decrements. Two agents
- * running at once drive `maxInFlight` to 2; serialized ones leave it at 1.
+ * in-flight counter, waits, then decrements. The unlimited control waits for
+ * both responders to arrive so startup jitter cannot hide real parallelism.
  *
  * The unlimited control case is what makes the limited one meaningful — it
  * proves the detector can see parallelism at all, so `maxInFlight === 1` is a
@@ -34,7 +34,7 @@ vi.setConfig({ testTimeout: 60_000 });
 
 const LIVE = /^(1|true|yes)$/i.test(process.env.PI_E2E_LIVE ?? "");
 
-/** How long each child holds the model call — long enough to overlap detectably. */
+/** Observation window for detecting unexpected overlap in the limited case. */
 const CHILD_HOLD_MS = 120;
 
 describe.skipIf(LIVE)("maxConcurrentForeground e2e (real pi agent loop)", () => {
@@ -63,14 +63,15 @@ describe.skipIf(LIVE)("maxConcurrentForeground e2e (real pi agent loop)", () => 
    * the shape pi dispatches through Promise.all — plus a child responder that
    * measures how many children are in flight at once.
    */
-  async function twoBlockingAgents(settings: Record<string, unknown>) {
+  async function twoBlockingAgents(limit: 0 | 1) {
     let inFlight = 0;
     let maxInFlight = 0;
     const order: string[] = [];
+    const rendezvous = Promise.withResolvers<void>();
 
     run = await runPrintMode({
       prompt: "Delegate two independent jobs and report both.",
-      cwd: projectDir(settings),
+      cwd: projectDir({ maxConcurrentForeground: limit }),
       live: false, // scripted on purpose: a real model may not emit both calls
       respond: async (context: Context) => {
         const isParent = getCurrentTools(context.messages).some(t => t.name === "Agent");
@@ -92,7 +93,20 @@ describe.skipIf(LIVE)("maxConcurrentForeground e2e (real pi agent loop)", () => 
         inFlight++;
         maxInFlight = Math.max(maxInFlight, inFlight);
         order.push(`start:${label}`);
-        await new Promise(r => setTimeout(r, CHILD_HOLD_MS));
+        if (limit === 0) {
+          if (inFlight === 2) rendezvous.resolve();
+          // A real serialization regression must fail instead of hanging.
+          let timeout: ReturnType<typeof setTimeout> | undefined;
+          try {
+            await Promise.race([rendezvous.promise, new Promise<void>(resolve => {
+              timeout = setTimeout(resolve, 10_000);
+            })]);
+          } finally {
+            clearTimeout(timeout);
+          }
+        } else {
+          await new Promise(r => setTimeout(r, CHILD_HOLD_MS));
+        }
         order.push(`end:${label}`);
         inFlight--;
         return `${label.toUpperCase()}-RESULT`;
@@ -103,7 +117,7 @@ describe.skipIf(LIVE)("maxConcurrentForeground e2e (real pi agent loop)", () => 
   }
 
   it("runs a turn's two blocking Agent calls one at a time when the limit is 1", async () => {
-    const { maxInFlight, order } = await twoBlockingAgents({ maxConcurrentForeground: 1 });
+    const { maxInFlight, order } = await twoBlockingAgents(1);
 
     expect(maxInFlight).toBe(1);
     // Strictly serialized: the first child ends before the second begins.
@@ -124,7 +138,7 @@ describe.skipIf(LIVE)("maxConcurrentForeground e2e (real pi agent loop)", () => 
   // The control. Without this, the assertion above could pass on a detector
   // that never observes overlap in the first place.
   it("runs them concurrently when the limit is unset — the detector works", async () => {
-    const { maxInFlight, order } = await twoBlockingAgents({ maxConcurrentForeground: 0 });
+    const { maxInFlight, order } = await twoBlockingAgents(0);
 
     expect(maxInFlight).toBe(2);
     // Interleaved: both start before either ends.

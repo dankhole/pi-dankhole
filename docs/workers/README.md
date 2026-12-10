@@ -6,7 +6,7 @@ The worker module migrated from the local plain-worker fork of `@tintinweb/pi-su
 
 ## Running locally
 
-Development and compatibility checks target Pi **1.8.0** using repository-local development dependencies; requires Node.js 22.19 or newer. Installing these dependencies does not update the Pi executable on your PATH. The combined package is configured globally. The worker-only command below is for an isolated Pi configuration without the combined package or old standalone extensions—never load both registrations together.
+Development and compatibility checks target Pi **1.9.0** using repository-local development dependencies; requires Node.js 22.19 or newer. Installing these dependencies does not update the Pi executable on your PATH. The combined package is configured globally. The worker-only command below is for an isolated Pi configuration without the combined package or old standalone extensions—never load both registrations together.
 
 ```sh
 pi -e ./src/workers/index.ts
@@ -39,7 +39,7 @@ Descriptions need not be unique. There are no types, profile names, aliases, `(t
 |---|---|
 | `prompt` | Task or continuation message; required |
 | `description` | Short visible goal; required for a new worker, optional for resume |
-| `model` | Configured model ID or resolvable model name; omitted inherits the parent |
+| `model` | Configured model ID or resolvable model name; omitted inherits the parent. Exact IDs win; fuzzy matches prefer Pi's lower model rank. |
 | `thinking` | `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`; Pi clamps unsupported levels |
 | `instructions` | Additional system instructions |
 | `tools` | Built-in names and `ext:extension[/tool]` selectors; omitted means all built-ins, `[]` means no built-ins |
@@ -89,7 +89,7 @@ Stopped, failed and turn-limited work is distinguished from normal completion; a
 ## UI
 
 - **Completion cards:** each finished run gets a subtly shaded, padded card headed **Subagent completed — task goal** (or its failed/stopped/turn-limit outcome), with **cost · duration · model · thinking** in one right-aligned group (cost remains optional). Narrow terminals wrap that group below the title, still right-aligned. Up to two wrapped lines from the final reply follow. Model/thinking are shown independently of the widget's `showModel` setting; missing metadata is labeled **not recorded**, including on older saved notifications. Transcript paths and tool-use counts are not displayed. Existing cards follow the live `showCost` setting on their next render; the captured notification text sent to the model is unchanged. Expand for a longer preview or use the conversation viewer/result tool for the full result. New workers are asked to open their final reply with 1–2 short outcome/verification sentences, including unresolved limitations, then supporting details. Task-specific output formats take precedence. The card still displays a bounded excerpt rather than generating a second summary: no extra model call is made, and notification content and transcript recording are unchanged.
-- **Above-editor widget:** live worker goals, activity, model/effort when enabled, turns, token/context usage, optional cost and elapsed time. No tool-use counters. Each worker keeps its live activity line with compact indentation.
+- **Above-editor widget:** live worker goals, activity, model and thinking level (shown by default), turns, token/context usage, optional cost and elapsed time. No tool-use counters. Each worker keeps its live activity line with compact indentation.
 - **FleetView:** navigable `main` and worker list below the editor. At an empty prompt use `↓` or `←` to enter, arrows to select, and Enter to inspect.
 - **Conversation viewer:** live transcript with scrolling, Markdown controls, steering and stopping. Enter opens the steering composer; `x` twice stops the worker. Escape returns to the parent without stopping it. Detailed metrics remain available here.
 - **`/agents`:** worker conversations and settings. No profile creation, type management, scheduler or workflow menus.
@@ -110,7 +110,7 @@ The viewer defaults to rendering assistant text as Markdown and tool results lit
 
 ## Scope and environment
 
-Tool selection and extension loading are independent. A built-in allowlist does not automatically disable extension tools. Any `ext:` selector changes extension tools to an explicit allowlist; exclusions and tool denylists still win. Late-registered extension tools are subject to the same call-time scope checks, including codemode-mediated calls.
+Tool selection and extension loading are independent. A built-in allowlist does not automatically disable extension tools. Any `ext:` selector changes extension tools to an explicit allowlist; exclusions and tool denylists still win. Late-registered extension tools are subject to the same call-time scope checks, including Codemode calls resolved through alternate spellings. Tool scope controls execution, not discovery: Pi 1.9's `codemode` prompt section and `api()` can still describe excluded tools from loaded extensions. To keep those tools out of the registry, exclude the extension from loading.
 
 A worker inherits the parent's project trust. Changing its working directory does not authorize loading that directory's project configuration. These controls are not an operating-system sandbox: a permitted shell can still run programs or write files.
 
@@ -175,7 +175,7 @@ Global defaults live in `<agentDir>/subagents.json` (normally `~/.pi/agent/subag
 | `fleetView` | `false` | Show the navigable worker list instead of the widget |
 | `reportUsage` | `false` | Include worker spend in parent totals |
 | `showCost` | `false` | Show estimated cost |
-| `showModel` | `false` | Show model and thinking in the widget |
+| `showModel` | `true` | Show model and thinking in the widget; set to `false` to hide them |
 | `sectionColors` | `false` | Theme-color goal/model/thinking fields |
 | `viewerMarkdown` | `"assistant"` | `off`, `assistant`, or `all` |
 

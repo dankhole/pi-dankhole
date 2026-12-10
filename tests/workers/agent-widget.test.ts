@@ -91,13 +91,13 @@ describe("AgentWidget", () => {
   }
 
   /** Render the widget for a manager and return the produced lines ("" if nothing rendered). */
-  function renderLines(manager: unknown, activityId: string, mode?: () => WidgetMode, showModel = false): string {
+  function renderLines(manager: unknown, activityId: string, mode?: () => WidgetMode, showModel?: boolean): string {
     const widget = new AgentWidget(
       manager as any,
       new Map([[activityId, makeActivity()]]),
       mode,
       () => false,
-      () => showModel,
+      showModel === undefined ? undefined : () => showModel,
     );
     let factory: any;
     widget.setUICtx({
@@ -140,19 +140,17 @@ describe("AgentWidget", () => {
     expect(renderLines(manager, "unflagged", () => "background")).toContain("unflagged description");
   });
 
-  // The model is opt-in: the row is already dense, and the same pair is on the
-  // tool result and in the conversation viewer either way.
-  it("names the model and thinking on a running row under showModel", () => {
+  it("names the model and thinking on a running row by default", () => {
     const manager = { listAgents: () => [makeRecord("bg", { isBackground: true })] };
 
-    expect(renderLines(manager, "bg", () => "background", true))
+    expect(renderLines(manager, "bg", () => "background"))
       .toContain("sonnet 4.6 · thinking: high");
   });
 
   it("keeps a single goal label when showModel is off", () => {
     const manager = { listAgents: () => [makeRecord("bg", { isBackground: true })] };
 
-    const off = renderLines(manager, "bg", () => "background");
+    const off = renderLines(manager, "bg", () => "background", false);
     expect(off).toContain("bg description");
     expect(off).not.toContain("sonnet 4.6");
     expect(off).not.toContain("thinking:");

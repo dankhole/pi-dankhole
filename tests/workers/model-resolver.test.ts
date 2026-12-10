@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeModel, type ModelRegistry, resolveModel } from "../../src/workers/model-resolver.js";
+import { describeModel, type ModelEntry, type ModelRegistry, resolveModel } from "../../src/workers/model-resolver.js";
 
 // Mock model entries matching typical pi model registry shape
 const MODELS = [
@@ -10,7 +10,7 @@ const MODELS = [
   { id: "gemini-2.5-pro", name: "Gemini 2.5 Pro", provider: "google" },
 ];
 
-function makeRegistry(models = MODELS, available?: typeof MODELS): ModelRegistry {
+function makeRegistry(models: ModelEntry[] = MODELS, available?: ModelEntry[]): ModelRegistry {
   return {
     find(provider: string, modelId: string) {
       return models.find(m => m.provider === provider && m.id === modelId);
@@ -177,6 +177,25 @@ describe("resolveModel", () => {
       // for "opus" than "sonnet" is for "sonnet" — each should resolve to itself
       expect(resolveModel("opus", makeRegistry())).toEqual(MODELS[0]);
       expect(resolveModel("sonnet", makeRegistry())).toEqual(MODELS[1]);
+    });
+  });
+
+  describe("Pi model rank", () => {
+    const provider = "llama.cpp";
+    const preset = { provider, id: "qwen3.8-quality-preset", name: "Qwen 3.8 Quality", rank: 0 };
+    const cached = { provider, id: "qwen3.8-hf", name: "Qwen 3.8 HF", rank: 2 };
+    const draft = { provider, id: "qwen3.8-draft", name: "Qwen 3.8 draft", rank: 3 };
+    const registry = makeRegistry([cached, draft, preset]);
+
+    it("prefers a higher-priority preset over tighter fuzzy matches", () => {
+      expect(resolveModel("qwen3.8", registry)).toEqual(preset);
+      expect(resolveModel(`${provider}/qwen3.8`, registry)).toEqual(preset);
+      expect(resolveModel("qwen3.8", makeRegistry([draft, cached, preset], [draft, cached]))).toEqual(cached);
+    });
+
+    it("keeps explicitly selected cache and draft IDs ahead of ranked fuzzy matches", () => {
+      expect(resolveModel(`${provider}/${draft.id}`, registry)).toEqual(draft);
+      expect(resolveModel(cached.id, registry)).toEqual(cached);
     });
   });
 

@@ -1,7 +1,7 @@
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxText, fauxToolCall, getCurrentSystemMessage } from "@earendil-works/pi-ai";
 import type { AgentSession, ExtensionAPI, ExtensionContext, McpExtensionOptions } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type RunOptions, resumeAgent, runAgent } from "../../src/workers/agent-runner.js";
@@ -190,6 +190,36 @@ describe("opt-in worker MCP startup policy (real loader and session)", () => {
     expect(existsSync(join(cwd, "denied-executed"))).toBe(false);
     expect(session.getActiveToolNames()).not.toContain("mcp__fixture__denied");
     expect(mcp.factory).not.toHaveBeenCalled();
+  });
+
+  it("applies worker scope to normalized calls from Pi 1.9 Codemode", async () => {
+    const { session } = await createChild({
+      mcpStartup: "skip-unreachable",
+      extSelectors: ["ext:builtin:codemode/codemode", "ext:mcp/policy_allowed"],
+    });
+    expect(session.getActiveToolNames()).toContain("codemode");
+    let section: string | null | undefined;
+    faux.setResponses([
+      context => {
+        section = getCurrentSystemMessage(context.messages)?.sections?.codemode;
+        return fauxAssistantMessage([fauxToolCall("codemode", { code: `
+          text(api("policy_allowed"));
+          text(await tools.POLICY_ALLOWED({}));
+          try { await tools.MCP__FIXTURE__DENIED({}); }
+          catch (error) { text(error.message); }
+        ` })], { stopReason: "toolUse" });
+      },
+      () => fauxAssistantMessage([fauxText("done")]),
+    ]);
+    const result = await resumeAgent(session, "Call Codemode", {});
+    expect(result.failure).toBeUndefined();
+    expect(section).toContain("policy_allowed");
+    const message = session.messages.find(message => message.role === "toolResult" && message.toolName === "codemode");
+    expect(message).toBeDefined();
+    expect(JSON.stringify(message)).toContain("policy_allowed");
+    expect(JSON.stringify(message)).toContain("allowed-body");
+    expect(JSON.stringify(message)).toContain("not available to this subagent");
+    expect(existsSync(join(cwd, "denied-executed"))).toBe(false);
   });
 
   it("keeps the same saved policy on live resume and session-file reopen", async () => {

@@ -17,12 +17,12 @@ const scratch = mkdtempSync(join(tmpdir(), "pi-status-line-test-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
 const sourcePath = resolve(dirname(fileURLToPath(import.meta.url)), "../../src/styling/status-line.ts");
 let serial = 0;
-async function load(enabled = true, compactionNoticePercent, readCodexUsage, showCodexUsage = readCodexUsage !== undefined) {
+async function load(enabled = true, compactionNoticePercent, readCodexUsage, showCodexUsage = readCodexUsage !== undefined, { showTokenTotals } = { showTokenTotals: true }) {
   const key = `__compactFooter${serial++}`;
   const state = { tools: [], thinking: "medium", settings: {}, settingsError: false, readCodexUsage };
   globalThis[key] = state;
   const path = join(scratch, `${key}.ts`);
-  writeFileSync(path, `import { registerStatusLine } from ${JSON.stringify(sourcePath)};\nexport default pi => registerStatusLine({ ...pi, getAllTools: () => globalThis[${JSON.stringify(key)}].tools, getThinkingLevel: () => globalThis[${JSON.stringify(key)}].thinking }, ${enabled}, false, ${JSON.stringify(compactionNoticePercent)}, ${showCodexUsage}, globalThis[${JSON.stringify(key)}].readCodexUsage);\n`);
+  writeFileSync(path, `import { registerStatusLine } from ${JSON.stringify(sourcePath)};\nexport default pi => registerStatusLine({ ...pi, getAllTools: () => globalThis[${JSON.stringify(key)}].tools, getThinkingLevel: () => globalThis[${JSON.stringify(key)}].thinking }, ${enabled}, { compactionNoticePercent: ${JSON.stringify(compactionNoticePercent)}, showCodexUsage: ${showCodexUsage}, showTokenTotals: ${JSON.stringify(showTokenTotals)}, readUsage: globalThis[${JSON.stringify(key)}].readCodexUsage });\n`);
   const loaded = await loadExtensions([path], scratch);
   // The real public API delegates to this session-bound runtime action.
   loaded.runtime.getSettings = () => {
@@ -135,6 +135,18 @@ test("real loader registers compact input/footer lifecycle hooks; factory has no
   assert.equal(timers.active.size, 0);
   assert.equal(f.listeners.size, 0);
   assert.equal(f.writes.at(-1), undefined);
+});
+
+test("hides cumulative input/output by default without hiding context or cost", async () => {
+  const { extension } = await load(true, undefined, undefined, false, {});
+  const f = fixture();
+  f.data.entries = [assistant(usage(74_000, 7_700, 0, 0, 3))];
+  await emit(extension, "session_start", f.ctx);
+  const rendered = text(f);
+  assert.doesNotMatch(rendered, /↑74k|↓7\.7k|in:74k|out:7\.7k/);
+  assert.match(rendered, /10k\/200k/);
+  assert.match(rendered, /\$3/);
+  await emit(extension, "session_shutdown", f.ctx);
 });
 
 test("all native usage sources count exactly once, including billed errors and subagent rollup", async t => {
