@@ -1915,7 +1915,7 @@ test("resolve_question anchors observed native input with visible chat, refreshe
 });
 
 test("resolve_question rejects missing, fabricated, excerpt, assistant, tool, extension and summary evidence", async () => {
-  for (const kind of ["missing", "fabricated", "excerpt", "assistant", "tool", "extension", "extension-receipt", "summary", "assistant-with-receipt", "tool-with-receipt", "summary-with-receipt", "unobserved", "undurable", "before-question"]) {
+  for (const kind of ["missing", "null", "empty", "blank", "fabricated", "excerpt", "assistant", "tool", "extension", "extension-receipt", "summary", "assistant-with-receipt", "tool-with-receipt", "summary-with-receipt", "unobserved", "undurable", "before-question"]) {
     const h = await harness();
     const body = "Use Postgres for this application.";
     if (kind === "before-question") await h.input(body);
@@ -1934,7 +1934,8 @@ test("resolve_question rejects missing, fabricated, excerpt, assistant, tool, ex
     if (kind === "undurable") await h.input(body, { persist: false });
     const entries = h.manager.getEntries().length;
     const snapshots = JSON.stringify(h.records());
-    const result = await h.resolveQuestion({ question_id: 1, resolution: "answered", reason: "Record the user's choice.", ...(kind === "missing" ? {} : { user_message: body }) });
+    const user_message = kind === "null" ? null : kind === "empty" ? "" : kind === "blank" ? " " : body;
+    const result = await h.resolveQuestion({ question_id: 1, resolution: "answered", reason: "Record the user's choice.", ...(kind === "missing" ? {} : { user_message }) });
     assert.equal(result.isError, true, kind);
     assert.equal(JSON.stringify(h.records()), snapshots, kind);
     assert.equal(h.manager.getEntries().length, entries, `${kind}: failed resolution appends nothing`);
@@ -1975,6 +1976,38 @@ test("agent dismissal is auditable, preserves snapshots and never claims user di
   assert.equal((resumed.widget().match(/Q\d+:/g) ?? []).length, 1, "agent obsolescence is branch-local, unlike manual user dismissal");
   assert.notEqual((await resumed.ask({ question: first.details.question.question, options: first.details.question.options, question_id: 1 })).isError, true);
   assert.equal((await resumed.ask({ question: "A genuinely different question?" })).details.question.id, 2);
+});
+
+test("a dismissal with supplied answer text succeeds on the first tool call and lets Pi finish its reply", async () => {
+  for (const user_message of [" ", "Yes, change the settings.", "", null, undefined]) {
+    const h = await harness();
+    await h.ask({ question: "Should I change the settings?" });
+    const params = { question_id: 1, resolution: "dismissed", reason: "The user asked to close open questions.",
+      ...(user_message === undefined ? {} : { user_message }) };
+    const tool = h.resolutionTool;
+    let requests = 0;
+    const messages = await runAgentLoop([user("Close open questions for now, then summarize.")], {
+      messages: [], tools: [{ ...tool, execute: (id, args, signal, onUpdate) => tool.execute(id, args, signal, onUpdate, h.ctx) }],
+    }, { model: {}, convertToLlm: messages => messages }, async event => {
+      if (event.type === "message_end") await h.message(event.message);
+    }, undefined, () => {
+      const reply = ++requests === 1 ? { ...assistant(""), stopReason: "toolUse",
+        content: [{ type: "toolCall", id: "dismiss-q1", name: tool.name, arguments: params }] }
+        : assistant("Here is the summary.");
+      return { async *[Symbol.asyncIterator]() {}, async result() { return reply; } };
+    });
+    const results = messages.filter(message => message.role === "toolResult");
+    const variant = `user_message: ${JSON.stringify(user_message)}`;
+    assert.equal(results.length, 1, variant);
+    assert.equal(results[0].isError, false, variant);
+    assert.deepEqual(results[0].details, { status: "dismissed", question_id: 1 }, variant);
+    assert.equal(messages.at(-1).content[0].text, "Here is the summary.", variant);
+    assert.equal(h.latest().status, "dismissed", variant);
+    assert.equal(h.latest().answer, undefined, variant);
+    assert.equal(h.latest().resolution.evidence, undefined, variant);
+    assert.equal(h.widget(), "", variant);
+    assert.equal(h.sent.length, 0, variant);
+  }
 });
 
 test("agent dismissal stays on its branch while manual user dismissal remains global and another branch can answer", async () => {
@@ -2100,7 +2133,6 @@ test("resolution unknown IDs, conflicting retries, malformed and aborted request
   for (const params of [
     { question_id: 99, resolution: "dismissed", reason: "Obsolete." },
     { question_id: 1, resolution: "dismissed", reason: "   " },
-    { question_id: 1, resolution: "dismissed", reason: "Obsolete.", user_message: "yes" },
     { question_id: 1, resolution: "approve", reason: "No such resolution." },
   ]) {
     const count = h.manager.getEntries().length;
@@ -2116,6 +2148,7 @@ test("resolution unknown IDs, conflicting retries, malformed and aborted request
   const snapshots = JSON.stringify(h.records());
   const count = h.manager.getEntries().length;
   assert.notEqual((await h.resolveQuestion(params)).isError, true);
+  assert.notEqual((await h.resolveQuestion({ ...params, user_message: "Ignored on retry." })).isError, true);
   assert.equal((await h.resolveQuestion({ ...params, reason: "A changed reason." })).isError, true);
   assert.equal((await h.resolveQuestion({ ...params, resolution: "answered", user_message: "yes" })).isError, true);
   assert.equal(h.manager.getEntries().length, count); assert.equal(JSON.stringify(h.records()), snapshots);

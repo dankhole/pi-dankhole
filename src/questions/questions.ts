@@ -293,7 +293,9 @@ const resolutionParameters = Type.Object({
   question_id: Type.Integer({ minimum: 1, description: "One existing pending Q-number; never reassign a resolved ID." }),
   resolution: Type.Union([Type.Literal("answered"), Type.Literal("dismissed")]),
   reason: Type.String({ minLength: 1, maxLength: 2000, description: "Why the reply answers this question, or why the question is obsolete." }),
-  user_message: Type.Optional(Type.String({ minLength: 1, description: "Exact full user reply, observed while the question was pending and present in this branch's chat. Omit for dismissal." })),
+  user_message: Type.Optional(Type.Union([Type.String(), Type.Null()], {
+    description: "For answered, provide the exact full user reply observed while the question was pending and present in this branch's chat. For dismissed, omit this field or use null; any supplied text is ignored.",
+  })),
 });
 
 const parameters = Type.Object({
@@ -938,8 +940,9 @@ export function registerQuestions(pi: ExtensionAPI, enabled: boolean): void {
       "Resolve only still-pending questions; submitted UI choices and labeled answers may already be recorded, so do not resolve those again. When the user clearly answers a pending question in normal conversation, call resolve_question promptly, even without a Q-number or when the reply includes other requests. Do not ask them to repeat the answer. Dismiss a question with a reason when changed scope makes it obsolete; leave ambiguous questions pending.",
       "Resolve existing questions only; do not ask extra questions or reuse resolved IDs. Quote the full relevant user reply and consider later cancellations/revocations; never invent answers or infer them from silence/unrelated input.",
       "Validation checks recorded text, not intent or authorization. Resolution never resends input or grants permission; dismissal is not an answer or approval. Existing authorization requirements still apply.",
+      "If resolution fails, retry at most once and only if you can correct the reported problem. Otherwise report that the question was not resolved and continue with the rest of the request.",
     ],
-    description: "Resolve one pending question. answered requires the exact full user reply, backed by observed input and matching chat on this branch. dismissed requires a reason the question is obsolete. No dialog, resend, or new authorization; identical retries change nothing.",
+    description: "Resolve one pending question. answered requires the exact full user reply, backed by observed input and matching chat on this branch. dismissed requires a reason the question is obsolete and ignores user_message. No dialog, resend, or new authorization; identical retries change nothing.",
     parameters: resolutionParameters,
     async execute(toolCallId, params, signal, _onUpdate, ctx) {
       ensureContext(ctx);
@@ -952,10 +955,11 @@ export function registerQuestions(pi: ExtensionAPI, enabled: boolean): void {
       const reason = safe(params.reason).trim();
       if (signal?.aborted) return reply(true, "Resolution cancelled; nothing changed.");
       if (!idIsValid(params.question_id) || !record) return reply(true, `Q${params.question_id}: no question on this branch; nothing changed.`);
-      if (!reason || !["answered", "dismissed"].includes(params.resolution)
-        || (params.resolution === "dismissed" && params.user_message !== undefined)
-        || (params.resolution === "answered" && (typeof params.user_message !== "string" || !params.user_message.trim()))) {
-        return reply(true, "Provide a resolution and reason. Include the full user_message for answered; omit it for dismissed. Nothing changed.");
+      if (!reason || !["answered", "dismissed"].includes(params.resolution)) {
+        return reply(true, "Provide a nonempty reason and set resolution to answered or dismissed. Nothing changed.");
+      }
+      if (params.resolution === "answered" && (typeof params.user_message !== "string" || !params.user_message.trim())) {
+        return reply(true, "Marking a question answered requires the exact full observed user_message. Nothing changed.");
       }
       if (record.status !== "pending") {
         if (record.status === params.resolution && record.resolution?.reason === reason
