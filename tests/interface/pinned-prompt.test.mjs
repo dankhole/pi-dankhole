@@ -555,7 +555,10 @@ test("widget disposal, shutdown and repeated starts restore only the added bar",
   assert.deepEqual(view.root.children, originalChildren);
 });
 
-for (const native of [false, true]) test(`full extension wiring combines all UI features and cleans on reload (${native ? "real TuiAltScreen" : "direct layout"})`, async () => {
+for (const native of [false, true]) test(`full extension wiring combines all UI features and cleans on reload (${native ? "real TuiAltScreen" : "direct layout"})`, async t => {
+  const settingsPath = join(scratch, "compact-tools.json");
+  writeFileSync(settingsPath, JSON.stringify({ showChatTimer: true }));
+  t.after(() => rmSync(settingsPath, { force: true }));
   const loaded = await loadExtensions([join(project, "src/styling/index.ts")], scratch);
   assert.deepEqual(loaded.errors, []);
   loaded.runtime.getAllTools = () => [];

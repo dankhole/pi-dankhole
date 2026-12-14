@@ -6,7 +6,7 @@ The worker module migrated from the local plain-worker fork of `@tintinweb/pi-su
 
 ## Running locally
 
-Development and compatibility checks target Pi **1.9.0** using repository-local development dependencies; requires Node.js 22.19 or newer. Installing these dependencies does not update the Pi executable on your PATH. The combined package is configured globally. The worker-only command below is for an isolated Pi configuration without the combined package or old standalone extensions—never load both registrations together.
+Development and compatibility checks target Pi **1.10.0** using repository-local development dependencies; requires Node.js 22.19 or newer. Installing these dependencies does not update the Pi executable on your PATH. The combined package is configured globally. The worker-only command below is for an isolated Pi configuration without the combined package or old standalone extensions—never load both registrations together.
 
 ```sh
 pi -e ./src/workers/index.ts
@@ -110,7 +110,7 @@ The viewer defaults to rendering assistant text as Markdown and tool results lit
 
 ## Scope and environment
 
-Tool selection and extension loading are independent. A built-in allowlist does not automatically disable extension tools. Any `ext:` selector changes extension tools to an explicit allowlist; exclusions and tool denylists still win. Late-registered extension tools are subject to the same call-time scope checks, including Codemode calls resolved through alternate spellings. Tool scope controls execution, not discovery: Pi 1.9's `codemode` prompt section and `api()` can still describe excluded tools from loaded extensions. To keep those tools out of the registry, exclude the extension from loading.
+Tool selection and extension loading are independent. A built-in allowlist does not automatically disable extension tools. Any `ext:` selector changes extension tools to an explicit allowlist; exclusions and tool denylists still win. Late-registered extension tools are subject to the same call-time scope checks, including Codemode calls resolved through alternate spellings. Tool scope controls execution, not discovery: Pi's `codemode` prompt section and `api()` can still describe excluded tools from loaded extensions. To keep those tools out of the registry, exclude the extension from loading.
 
 A worker inherits the parent's project trust. Changing its working directory does not authorize loading that directory's project configuration. These controls are not an operating-system sandbox: a permitted shell can still run programs or write files.
 

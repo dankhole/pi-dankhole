@@ -19,15 +19,16 @@ import type { Model } from "@earendil-works/pi-ai";
 import { streamSimple } from "./pi-ai.js";
 
 /** Both option shapes for `createAgentSession`, for the given faux model. */
-export function fauxModelBackend(model: Model<string>): {
+export function fauxModelBackend(model: Model<string>, models = [model]): {
   modelRegistry: any;
   modelRuntime: any;
 } {
+  const find = (provider: string, id: string) => models.find(candidate => candidate.provider === provider && candidate.id === id);
   return {
     modelRegistry: {
-      find: () => model,
-      getAll: () => [model],
-      getAvailable: () => [model],
+      find,
+      getAll: () => models,
+      getAvailable: () => models,
       hasConfiguredAuth: () => true,
       isUsingOAuth: () => false,
       // createAgentSession's injected streamFn checks `auth.ok` and throws
@@ -38,12 +39,12 @@ export function fauxModelBackend(model: Model<string>): {
       unregisterProvider: () => {},
     },
     modelRuntime: {
-      getModel: () => model,
-      getModels: () => [model],
+      getModel: find,
+      getModels: () => models,
       getProvider: () => undefined,
       getProviders: () => [],
-      getAvailable: async () => [model],
-      getAvailableSnapshot: () => [model],
+      getAvailable: async () => models,
+      getAvailableSnapshot: () => models,
       getError: () => undefined,
       hasConfiguredAuth: () => true,
       checkAuth: async () => ({ ok: true }),

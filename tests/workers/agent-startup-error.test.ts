@@ -4,7 +4,7 @@
  * the tool call (#179), so it isn't mistaken for a worker's response.
  */
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type AgentSession, type ExtensionAPI, SessionManager } from "@earendil-works/pi-coding-agent";
@@ -66,7 +66,7 @@ describe("Agent worktree startup", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     originalCwd = process.cwd();
-    cwd = mkdtempSync(join(tmpdir(), "startup-error-"));
+    cwd = realpathSync(mkdtempSync(join(tmpdir(), "startup-error-")));
     process.chdir(cwd);
     originalAgentDir = process.env.PI_CODING_AGENT_DIR;
     originalHome = process.env.HOME;

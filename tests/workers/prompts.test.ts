@@ -1,9 +1,41 @@
 import { describe, expect, it } from "vitest";
-import { buildAgentPrompt } from "../../src/workers/prompts.js";
+import { buildAgentPrompt, forgetParentPrompt, inheritParentPrompt, rememberParentPrompt } from "../../src/workers/prompts.js";
 import type { AgentConfig, EnvInfo } from "../../src/workers/types.js";
+import { ctx } from "./helpers/boot-extension.js";
+import { registerFauxProvider } from "./helpers/pi-ai.js";
 
 const env: EnvInfo = { isGitRepo: true, branch: "main", platform: "darwin" };
 const config: AgentConfig = { extensions: true, skills: true };
+
+describe("inheritParentPrompt", () => {
+  const identity = "<model>\nYou are powered by the model Parent Display (id: parent-id, provider: faux).\n</model>";
+  const cwd = "<cwd>\n/workspace\n</cwd>";
+  const model = () => {
+    const faux = registerFauxProvider({ provider: "faux", models: [{ id: "parent-id", name: "Parent Display" }] });
+    try { return faux.getModel(); } finally { faux.unregister(); }
+  };
+
+  it("removes only Pi's generated parent identity, preserving an exact quote elsewhere", () => {
+    const prefix = `Parent guidance quoting this example:\n\n${identity}\n\nKeep these rules.`;
+    const suffix = `${cwd}\n\n<extra>\nKeep extension guidance.\n</extra>`;
+    const parent = ctx({ cwd: "/workspace", model: model(), getSystemPrompt: () => `${prefix}\n\n${identity}\n\n${suffix}` });
+    expect(inheritParentPrompt(parent)).toBe(`${prefix}\n\n${suffix}`);
+  });
+
+  it("preserves explicit model sections and full replacements from later hooks", () => {
+    const prompt = `Parent guidance.\n\n${identity}\n\n${cwd}`;
+    const parent = ctx({ cwd: "/workspace", model: model(), getSystemPrompt: () => prompt });
+    const options = { cwd: "/workspace", sections: { model: "Explicit model guidance" } };
+    rememberParentPrompt(parent, options);
+    expect(inheritParentPrompt(parent)).toBe(prompt);
+    const forced = { cwd: "/workspace", forceSystemPrompt: undefined as string | undefined };
+    rememberParentPrompt(parent, forced);
+    forced.forceSystemPrompt = prompt;
+    expect(inheritParentPrompt(parent)).toBe(prompt);
+    forgetParentPrompt(parent);
+    expect(inheritParentPrompt(parent)).toBe(`Parent guidance.\n\n${cwd}`);
+  });
+});
 
 describe("buildAgentPrompt", () => {
   it("includes cwd and git info", () => {

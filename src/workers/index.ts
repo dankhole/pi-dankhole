@@ -30,6 +30,7 @@ import { describeModel, resolveModel } from "./model-resolver.js";
 import { checkModelScope, isScopeModelsEnabled, setScopeModelsEnabled } from "./model-scope.js";
 import { createOutputFilePath, ensureOutputFile, getOutputTranscriptDefault, setOutputTranscriptDefault, streamToOutputFile, writeInitialEntry } from "./output-file.js";
 import { ParentLifecycle } from "./parent-lifecycle.js";
+import { forgetParentPrompt, rememberParentPrompt } from "./prompts.js";
 import { applyAndEmitLoaded, type SubagentsSettings, saveAndEmitChanged, type ToolDescriptionMode } from "./settings.js";
 import { getForegroundOutcomeNote, getStatusNote, partialOutputSuffix } from "./status-note.js";
 import { createStopSubagentTool } from "./stop-tool.js";
@@ -1100,7 +1101,8 @@ export default function (pi: ExtensionAPI) {
     outbox.onTurnEnd(stopReason);
     reconcileCompletions();
   });
-  pi.on("agent_settled", (event) => {
+  pi.on("agent_settled", (event, ctx) => {
+    if (ctx) forgetParentPrompt(ctx);
     parentLifecycle.settle();
     completionDiagnostics.observe("agent_settled");
     // User abort must not immediately start another model turn with waiting results.
@@ -1118,7 +1120,8 @@ export default function (pi: ExtensionAPI) {
     steeringHandoffs = event.streamingBehavior === "steer" && foregroundHandoffs.size > 0
       ? new Map(foregroundHandoffs) : undefined;
   });
-  pi.on("before_agent_start", () => {
+  pi.on("before_agent_start", (event, ctx) => {
+    if (event?.systemPromptOptions && ctx) rememberParentPrompt(ctx, event.systemPromptOptions);
     parentLifecycle.invalidate();
     completionDiagnostics.observe("before_agent_start");
   });

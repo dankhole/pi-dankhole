@@ -27,7 +27,7 @@ import { detectEnv } from "./env.js";
 import { buildMemoryBlock, buildReadOnlyMemoryBlock } from "./memory.js";
 import { resolveModel } from "./model-resolver.js";
 import { checkModelScope } from "./model-scope.js";
-import { buildAgentPrompt, type PromptExtras } from "./prompts.js";
+import { buildAgentPrompt, inheritParentPrompt, type PromptExtras } from "./prompts.js";
 import { preloadSkills } from "./skill-loader.js";
 import { BUILTIN_TOOL_NAMES, getEffectiveBuiltinToolNames, parseExtSelectors, SUBAGENT_TOOL_NAMES } from "./tool-names.js";
 import type { AgentConfig, ThinkingLevel } from "./types.js";
@@ -622,8 +622,8 @@ export async function runAgent(
 
   const env = await detectEnv(options.pi, effectiveCwd);
 
-  // Get parent system prompt for append-mode agents
-  const parentSystemPrompt = ctx.getSystemPrompt();
+  // Pi supplies the worker's own model identity; inherit only the parent's guidance.
+  const parentSystemPrompt = inheritParentPrompt(ctx);
 
   // Build prompt extras (memory, skill preloading)
   const extras: PromptExtras = {};

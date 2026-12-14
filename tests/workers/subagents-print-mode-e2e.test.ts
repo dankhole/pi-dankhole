@@ -172,17 +172,19 @@ describe.skipIf(LIVE)("subagents print-mode e2e (scripted faux, real pi-mono)", 
     )).toHaveLength(1);
   });
 
-  it("appends launch instructions without replacing inherited parent rules", async () => {
+  it.each(["parent-model", "worker-model"])("inherits rules but identifies only the worker's selected model (%s)", async workerModel => {
     const PARENT_RULE = "PARENT_RULE_MUST_SURVIVE";
     const INSTRUCTIONS = "LAUNCH_INSTRUCTIONS_REACHED_CHILD";
     let childSystem = "";
     run = await runPrintMode({
       prompt: "Delegate the instructions check.",
       systemPrompt: PARENT_RULE,
+      fauxModelIds: ["parent-model", "worker-model"],
       respond: routeBySession({
         parentInitial: agentCall({
           description: "check instructions",
           prompt: "Report what you were told.",
+          model: `faux/${workerModel}`,
           instructions: INSTRUCTIONS,
           inherit_context: false,
           run_in_background: false,
@@ -199,6 +201,7 @@ describe.skipIf(LIVE)("subagents print-mode e2e (scripted faux, real pi-mono)", 
     expect(childSystem).toContain(PARENT_RULE);
     expect(childSystem).toContain(INSTRUCTIONS);
     expect(childSystem.indexOf(PARENT_RULE)).toBeLessThan(childSystem.indexOf(INSTRUCTIONS));
+    expect(childSystem.match(/^You are powered by the model .+\.$/gm)).toEqual([`You are powered by the model ${workerModel} (provider: faux).`]);
     expect(agentToolResults(run.parentSession)[0]).toContain("INHERITED_AND_APPENDED");
   });
 

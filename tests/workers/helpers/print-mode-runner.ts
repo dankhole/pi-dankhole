@@ -109,6 +109,8 @@ export interface RunPrintModeOptions {
   respond?: FauxResponder;
   /** Faux mode: explicit FIFO response steps. Overrides `respond`. */
   steps?: FauxResponseStep[];
+  /** Faux models available to the run; the first is the parent model. */
+  fauxModelIds?: [string, ...string[]];
   /** Faux mode: how many model calls to pad the queue for. Default 16. */
   maxModelCalls?: number;
   /**
@@ -312,11 +314,11 @@ export async function runPrintMode(options: RunPrintModeOptions): Promise<PrintM
     if (!options.steps && !options.respond) {
       throw new Error("runPrintMode (faux mode): provide `respond` or `steps`");
     }
-    faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });
+    faux = registerFauxProvider({ provider: "faux", models: (options.fauxModelIds ?? ["faux-1"]).map(id => ({ id, contextWindow: 200_000 })) });
     model = faux.getModel();
     // Structural faux registry + runtime (see faux-model-backend.ts): the parent
     // session uses model directly; workers inherit it unless their launch selects another.
-    ({ modelRegistry, modelRuntime } = fauxModelBackend(model));
+    ({ modelRegistry, modelRuntime } = fauxModelBackend(model, faux.models));
 
     // Pad the response queue: one context-branching responder per expected model
     // call. The queue is a single FIFO shared by parent + child, but every entry

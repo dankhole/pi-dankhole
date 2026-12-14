@@ -1,5 +1,36 @@
 /** Inherited system rules plus the worker's launch-time instructions. */
+import type { BuildSystemPromptOptions, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { AgentConfig, EnvInfo } from "./types.js";
+
+const parentPromptOptions = new WeakMap<ExtensionContext["sessionManager"], BuildSystemPromptOptions>();
+
+export function rememberParentPrompt(ctx: ExtensionContext, options: BuildSystemPromptOptions): void {
+  // Pi passes the live options; later handlers can still replace the prompt or its sections.
+  parentPromptOptions.set(ctx.sessionManager, options);
+}
+
+export function forgetParentPrompt(ctx: ExtensionContext): void {
+  parentPromptOptions.delete(ctx.sessionManager);
+}
+
+export function inheritParentPrompt(ctx: ExtensionContext): string {
+  const prompt = ctx.getSystemPrompt();
+  const model = ctx.model;
+  const options = parentPromptOptions.get(ctx.sessionManager);
+  if (!model || options?.forceSystemPrompt !== undefined || options?.sections?.model) return prompt;
+
+  // The tool context exposes a rendered prompt, not its sections. Match only
+  // Pi's exact generated identity for this model, immediately before its cwd
+  // section. Leave opaque, custom, or ambiguous text alone.
+  const { name, id, provider } = model;
+  const details = name === id ? `provider: ${provider}` : `id: ${id}, provider: ${provider}`;
+  const cwd = options?.sections?.cwd || (options?.cwd ?? ctx.cwd).replace(/\\/g, "/");
+  const section = `\n\n<model>\nYou are powered by the model ${name} (${details}).\n</model>`;
+  const marker = `${section}\n\n<cwd>\n${cwd}\n</cwd>`;
+  const start = prompt.indexOf(marker);
+  if (start < 0 || start !== prompt.lastIndexOf(marker)) return prompt;
+  return prompt.slice(0, start) + prompt.slice(start + section.length);
+}
 
 export interface PromptExtras {
   memoryBlock?: string;
