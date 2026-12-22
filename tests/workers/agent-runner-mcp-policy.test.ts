@@ -1,6 +1,7 @@
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { fauxAssistantMessage, fauxText, fauxToolCall, getCurrentSystemMessage } from "@earendil-works/pi-ai";
 import type { AgentSession, ExtensionAPI, ExtensionContext, McpExtensionOptions } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,7 +14,7 @@ import { registerFauxProvider } from "./helpers/pi-ai.js";
 const mcp = vi.hoisted(() => ({ factory: vi.fn(), loadConfig: vi.fn() }));
 
 // Keep the real resource loader, session, MCP factory and tool pipeline. Replace
-// only MCP configuration input: never read real server settings or start clients.
+// only MCP configuration input: never read real server settings or connect to real services.
 vi.mock("@earendil-works/pi-coding-agent", async importOriginal => {
   const host = await importOriginal<typeof import("@earendil-works/pi-coding-agent")>();
   return {
@@ -21,8 +22,7 @@ vi.mock("@earendil-works/pi-coding-agent", async importOriginal => {
     createMcpExtension: () => {
       const factory = host.createMcpExtension({
         loadConfig: ctx => {
-          mcp.loadConfig(ctx.isProjectTrusted(), ctx.cwd);
-          return { servers: [], errors: [] };
+          return mcp.loadConfig(ctx.isProjectTrusted(), ctx.cwd) ?? { servers: [], errors: [] };
         },
       } satisfies McpExtensionOptions);
       return ((pi: ExtensionAPI) => {
@@ -46,7 +46,7 @@ describe("opt-in worker MCP startup policy (real loader and session)", () => {
     previousAgentDir = process.env.PI_CODING_AGENT_DIR;
     process.env.PI_CODING_AGENT_DIR = join(cwd, "empty-agent-home");
     mcp.factory.mockClear();
-    mcp.loadConfig.mockClear();
+    mcp.loadConfig.mockReset();
     faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });
     faux.setResponses(Array.from({ length: 8 }, () => () => fauxAssistantMessage([fauxText("done")])));
     const model = faux.getModel();
@@ -171,6 +171,28 @@ describe("opt-in worker MCP startup policy (real loader and session)", () => {
     const skipped = await createChild({ mcpStartup: "skip-unreachable", extSelectors: ["ext:mcp/policy_bridge"] }, { cwd: target, configCwd: cwd });
     expect(mcp.factory).not.toHaveBeenCalled();
     expect(skipped.session.getActiveToolNames()).toContain("policy_bridge");
+  });
+
+  it.each([
+    ["read"],
+    ["read", "ext:builtin:codemode", "ext:builtin:mcp/mcp__fixture__lookup"],
+  ])("calls a local MCP server via Codemode with tools %j", async (...tools) => {
+    const fixture = fileURLToPath(new URL("./fixtures/e2e-mcp-stdio.mjs", import.meta.url));
+    mcp.loadConfig.mockReturnValue({ errors: [], servers: [{
+      name: "fixture", source: fixture, config: { type: "stdio", command: process.execPath, args: [fixture], timeout: 5000 },
+    }] } satisfies ReturnType<NonNullable<McpExtensionOptions["loadConfig"]>>);
+    const { config } = resolveAgentInvocationConfig({ tools, mcp_startup: "skip-unreachable" });
+    const { session } = await createChild(config);
+    expect(session.getActiveToolNames()).toContain("codemode");
+    expect(session.getActiveToolNames()).not.toContain("mcp__fixture__lookup");
+    faux.setResponses([
+      () => fauxAssistantMessage([fauxToolCall("codemode", { code: "text(await tools.mcp__fixture__lookup({}));" })], { stopReason: "toolUse" }),
+      () => fauxAssistantMessage([fauxText("done")]),
+    ]);
+    const result = await resumeAgent(session, "Call the fixture", {});
+    expect(result.failure).toBeUndefined();
+    const message = session.messages.find(message => message.role === "toolResult" && message.toolName === "codemode");
+    expect(JSON.stringify(message)).toContain("mcp-fixture-result");
   });
 
   it("still gates late tools reached through the real nested-call pipeline", async () => {

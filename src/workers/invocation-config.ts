@@ -18,7 +18,9 @@ const selection = () => Type.Union([Type.Boolean(), Type.Array(Type.String())]);
 /** Advanced flat launch fields for the Agent schema. */
 export function launchConfigParams() {
   return {
-    tools: Type.Optional(Type.Array(Type.String(), { description: 'Built-in tools and ext:extension/tool selectors. Omit for all built-ins; [] for no built-ins. Extensions load independently.' })),
+    tools: Type.Optional(Type.Array(Type.String(), {
+      description: 'Core tool names (omit for all; [] for none) and optional ext:extension[/tool] selectors. With no ext: selectors, loaded extensions remain available, including Codemode and configured MCP tools. Any ext: selector restricts extension tools; to allow Codemode and MCP in that case, include "ext:builtin:codemode" and "ext:builtin:mcp" (or narrow MCP to "ext:builtin:mcp/mcp__<server>__<tool>"). Extensions load independently.',
+    })),
     disallowed_tools: Type.Optional(Type.Array(Type.String())),
     extensions: Type.Optional(selection()),
     exclude_extensions: Type.Optional(Type.Array(Type.String())),
@@ -104,7 +106,10 @@ export function resolveAgentInvocationConfig(params: AgentInvocationParams, opts
     if (name === "*" || name === "all") builtinToolNames.push(...BUILTIN_TOOL_NAMES);
     else if (name.startsWith("ext:") && name.length > 4) extSelectors.push(name);
     else if (BUILTIN_TOOL_NAMES.includes(name)) builtinToolNames.push(name);
-    else throw new Error(`Unknown built-in tool: "${name}"`);
+    else if (name === "codemode" || name === "mcp" || name.startsWith("mcp__")) {
+      const mcpSelector = name.startsWith("mcp__") ? `ext:builtin:mcp/${name}` : "ext:builtin:mcp";
+      throw new Error(`"${name}" is not a core tool. With no ext: selectors, loaded extensions are already available. To restrict extension tools, use "ext:builtin:codemode" for Codemode and "${mcpSelector}" for MCP.`);
+    } else throw new Error(`Unknown built-in tool: "${name}"`);
   }
   const isolated = params.isolated ?? false;
   const isolation: IsolationMode | undefined = params.isolation === "worktree" && opts?.worktreeAllowed !== false

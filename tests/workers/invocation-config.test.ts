@@ -85,6 +85,14 @@ describe("resolveAgentInvocationConfig", () => {
     expect(() => resolveAgentInvocationConfig({ memory: { scope: "user", key: 42 } as never })).toThrow("memory");
   });
 
+  it.each([
+    ["codemode", "ext:builtin:codemode"],
+    ["mcp", "ext:builtin:mcp"],
+    ["mcp__fixture__lookup", "ext:builtin:mcp/mcp__fixture__lookup"],
+  ])("explains the correct extension selector for bare %s", (name, selector) => {
+    expect(() => resolveAgentInvocationConfig({ tools: [name] })).toThrow(`"${selector}"`);
+  });
+
   it("copies selection arrays so retained config is not changed by the caller", () => {
     const extensions = ["mcp"];
     const skills = ["audit"];
