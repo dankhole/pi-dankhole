@@ -1,9 +1,15 @@
 import { AssistantMessageComponent, SkillInvocationMessageComponent, ToolExecutionComponent, UserMessageComponent } from "@earendil-works/pi-coding-agent";
 import { type Component, Container, MouseRegion, type TUI, TuiAltScreen, VStack } from "@earendil-works/pi-tui";
 
+type ChildEntry =
+  | { kind: "lines"; lines: readonly string[] }
+  | { kind: "nested"; childLines: { height: number } };
 type NativeLayout = {
-  // Pi 1.6 retains readonly child output; Pi 1.4–1.5 stored only heights.
-  childLines?: { width: number; children: Component[]; parts: readonly (readonly string[])[]; lines: readonly string[] };
+  // Pi 1.11 keeps per-child entries and joins lines on demand; Pi 1.6–1.10
+  // retains readonly child output; Pi 1.4–1.5 stored only heights.
+  childLines?: { width: number; children: Component[] } & (
+    | { entries: readonly ChildEntry[]; height: number }
+    | { entries?: undefined; parts: readonly (readonly string[])[]; lines: readonly string[] });
   mouseLayout?: { width: number; children: { component: Component; height: number }[] };
 };
 type MeasuredComponent = Component & NativeLayout & {
@@ -35,6 +41,23 @@ export function resetNativeTranscriptLayout(component: Container): void {
   const layout = component as unknown as NativeLayout;
   if ("childLines" in layout) layout.childLines = undefined;
   if ("mouseLayout" in layout) layout.mouseLayout = undefined;
+}
+
+/** Heights of the children in a native layout which still describes `count`
+ * children and `height` rows at this width; undefined for anything else. */
+function childHeights(current: NativeLayout["childLines"], width: number, count: number, height: number) {
+  if (current?.width !== width || !Array.isArray(current.children) || current.children.length !== count) return undefined;
+  if (current.entries) {
+    const { entries } = current;
+    if (!Array.isArray(entries) || entries.length !== count || current.height !== height) return undefined;
+    return (index: number) => {
+      const entry: ChildEntry | undefined = entries[index];
+      return entry?.kind === "nested" ? entry.childLines.height : entry?.lines.length;
+    };
+  }
+  const { parts, lines } = current;
+  if (!Array.isArray(parts) || parts.length !== count || !Array.isArray(lines) || lines.length !== height) return undefined;
+  return (index: number) => parts[index]?.length;
 }
 
 /** Grouping owns this registration; a foreign replacement never inherits its offsets. */
@@ -146,10 +169,9 @@ export class TranscriptMeasurement {
       const children = view.children;
       const current = view.childLines;
       const legacy = view.mouseLayout;
-      const getHeight = current?.width === width && Array.isArray(current.children) && Array.isArray(current.parts)
-        && current.children.length === children.length && current.parts.length === children.length
-        && Array.isArray(current.lines) && current.lines.length === rows.height
-        ? (child: Component, index: number) => current.children[index] === child ? current.parts[index]?.length : undefined
+      const retained = childHeights(current, width, children.length, rows.height);
+      const getHeight = retained
+        ? (child: Component, index: number) => current!.children[index] === child ? retained(index) : undefined
         : legacy?.width === width && Array.isArray(legacy.children) && legacy.children.length === children.length
           ? (child: Component, index: number) => legacy.children[index]?.component === child ? legacy.children[index].height : undefined
           : undefined;
