@@ -65,6 +65,7 @@ describe("single package composition", () => {
     expect([...extension.commands.keys()].sort()).toEqual(["agents", "dankhole", "latest-input", "q", "questions"]);
     expect(extension.toolRenderers).toHaveLength(1);
     expect(extension.handlers.get("context_with_system")).toHaveLength(1);
+    expect(extension.handlers.get("message_update")).toHaveLength(1);
     const questionRenderers = extension.tools.get("ask_user")!.definition;
     expect(extension.toolRenderers![0]("ask_user", () => questionRenderers)).toBe(questionRenderers);
     const resolution = extension.tools.get("resolve_question")!.definition;
@@ -86,6 +87,7 @@ describe("single package composition", () => {
     expect(child.commands.has("agents")).toBe(false);
     expect(child.toolRenderers).toHaveLength(1);
     expect(child.handlers.get("context_with_system")).toHaveLength(1);
+    expect(child.handlers.has("message_update")).toBe(false);
     expect(Reflect.get(globalThis, managerKey)).toBe(rootManager);
   });
 });

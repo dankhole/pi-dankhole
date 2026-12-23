@@ -14,6 +14,8 @@ export interface SubagentsSettings {
   /** 0 means unlimited. */
   defaultMaxTurns?: number;
   graceTurns?: number;
+  /** Seconds without model output before warning; 0 disables. */
+  stallWarningSeconds?: number;
   backgroundByDefault?: boolean;
   scopeModels?: boolean;
   toolDescriptionMode?: ToolDescriptionMode;
@@ -57,6 +59,11 @@ const VALID_TOOL_DESCRIPTION_MODES: ReadonlySet<string> = new Set<ToolDescriptio
 const VALID_WIDGET_MODES: ReadonlySet<string> = new Set<WidgetMode>(["all", "background", "off"]);
 const VALID_VIEWER_MARKDOWN_MODES: ReadonlySet<string> = new Set<ViewerMarkdownMode>(["off", "assistant", "all"]);
 
+/** Keep the delay within the range supported by Node timers. */
+function isStallWarningSeconds(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value * 1000 <= 2_147_483_647;
+}
+
 /** Unknown and invalid fields are ignored; removed systems cannot be re-enabled. */
 function sanitize(raw: unknown): SubagentsSettings {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
@@ -78,6 +85,7 @@ function sanitize(raw: unknown): SubagentsSettings {
     const value = input[key];
     if (typeof value === "boolean") out[key] = value;
   }
+  if (isStallWarningSeconds(input.stallWarningSeconds)) out.stallWarningSeconds = input.stallWarningSeconds;
   if (typeof input.toolDescriptionMode === "string" && VALID_TOOL_DESCRIPTION_MODES.has(input.toolDescriptionMode)) out.toolDescriptionMode = input.toolDescriptionMode as ToolDescriptionMode;
   if (typeof input.widgetMode === "string" && VALID_WIDGET_MODES.has(input.widgetMode)) out.widgetMode = input.widgetMode as WidgetMode;
   if (typeof input.viewerMarkdown === "string" && VALID_VIEWER_MARKDOWN_MODES.has(input.viewerMarkdown)) out.viewerMarkdown = input.viewerMarkdown as ViewerMarkdownMode;
@@ -146,8 +154,14 @@ export function applyAndEmitLoaded(appliers: SettingsAppliers, emit: SettingsEmi
   return settings;
 }
 
-export function saveAndEmitChanged(snapshot: SubagentsSettings, successMsg: string, emit: SettingsEmit, cwd: string = process.cwd()): { message: string; level: "info" | "warning" } {
-  const persisted = saveSettings(snapshot, cwd);
-  emit("subagents:settings_changed", { settings: snapshot, persisted });
+export type EditableSubagentsSettings = Omit<SubagentsSettings, "stallWarningSeconds">;
+
+export function saveAndEmitChanged(snapshot: EditableSubagentsSettings, successMsg: string, emit: SettingsEmit, cwd: string = process.cwd()): { message: string; level: "info" | "warning" } {
+  // A UI save must not override this file-only setting or copy an inherited
+  // value into a new project override. Preserve only what the project set.
+  const { stallWarningSeconds } = readSettingsFile(join(cwd, ".pi", "subagents.json"));
+  const settings = stallWarningSeconds === undefined ? snapshot : { ...snapshot, stallWarningSeconds };
+  const persisted = saveSettings(settings, cwd);
+  emit("subagents:settings_changed", { settings, persisted });
   return persistToastFor(successMsg, persisted);
 }

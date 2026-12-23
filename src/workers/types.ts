@@ -4,6 +4,7 @@
 
 import type { ThinkingLevel as ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
+import type { StallState } from "../session/stall-watch.js";
 import type { LifetimeUsage } from "./usage.js";
 
 export type ThinkingLevel = ModelThinkingLevel | "off";
@@ -101,6 +102,8 @@ export interface AgentRecord {
   /** Whether the saved model was explicitly selected rather than inherited. */
   modelFromParams?: boolean;
   description: string;
+  /** Live model silence for this run; never persisted in completion snapshots. */
+  stall?: StallState;
   status: "queued" | "running" | "completed" | "steered" | "aborted" | "stopped" | "error";
   result?: string;
   error?: string;

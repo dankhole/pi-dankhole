@@ -16,6 +16,7 @@ import { renderAgentName } from "../agent-color.js";
 import type { AgentManager } from "../agent-manager.js";
 import type { AgentRecord, ViewerMarkdownMode } from "../types.js";
 import { getLifetimeCost, getLifetimeTotal } from "../usage.js";
+import { renderWorkerStall } from "../worker-stall.js";
 import { type AgentActivity, formatCost, formatMs, type Theme } from "./agent-widget.js";
 import { ConversationViewer, getConversationOverlayOptions, type ViewerBackgroundAction } from "./conversation-viewer.js";
 
@@ -198,7 +199,7 @@ export class FleetList {
       return;
     }
 
-    this.clampSelection(roster);
+    this.selectedIndex = this.selectionIn(roster);
     // A viewed result remains listed indefinitely, but its stats are frozen.
     // Include workers awaiting a session: their session-created callbacks do
     // not necessarily refresh the fleet, so the tick must discover them later.
@@ -230,8 +231,8 @@ export class FleetList {
   // ---- Roster ----
 
   /**
-   * Agents shown in the list, ordered earliest-launched first so the ones you
-   * started sooner sit at the top. Every row is openable (has a session), so Enter
+   * Earliest-launched first when navigating; show stalled workers first only
+   * in passive display. Every row is openable (has a session), so Enter
    * never dead-ends. Included: running/queued, plus the agent currently being
    * viewed, plus recently-finished ones (they linger briefly before dropping out).
    * Pending agents with no session yet are hidden until they start.
@@ -250,16 +251,15 @@ export class FleetList {
           a.status === "running" || a.status === "queued"
           || a.id === this.viewingAgentId
           || (a.completedAt != null && now - a.completedAt < FINISHED_LINGER_MS)
-        )).sort((a, b) => a.startedAt - b.startedAt)
+        )).sort((a, b) => (this.active ? 0 : Number(b.status === "running" && !!b.stall)
+          - Number(a.status === "running" && !!a.stall)) || a.startedAt - b.startedAt)
           .map(record => ({ kind: "agent" as const, record })),
       ],
     };
   }
 
-  private clampSelection(roster: FleetEntry[]): void {
-    const max = roster.length - 1;
-    if (this.selectedIndex > max) this.selectedIndex = Math.max(0, max);
-    if (this.selectedIndex < 0) this.selectedIndex = 0;
+  private selectionIn(roster: FleetEntry[]): number {
+    return Math.max(0, Math.min(this.selectedIndex, roster.length - 1));
   }
 
   // ---- Key handling ----
@@ -302,16 +302,16 @@ export class FleetList {
     // Share one fresh roster across selection, clamping and refresh.
     const snapshot = this.roster();
     const roster = snapshot.entries;
+    const selected = this.selectionIn(roster);
     // Active — arrows navigate, Enter opens, Esc / Up-past-top exits.
     if (matchesKey(data, "down")) {
-      const max = roster.length - 1;
-      this.selectedIndex = Math.min(max, this.selectedIndex + 1);
+      this.selectedIndex = Math.min(roster.length - 1, selected + 1);
       this.update(snapshot);
       return { consume: true };
     }
     if (matchesKey(data, "up")) {
-      if (this.selectedIndex === 0) { this.deactivate(snapshot); return { consume: true }; }
-      this.selectedIndex -= 1;
+      if (selected === 0) { this.deactivate(snapshot); return { consume: true }; }
+      this.selectedIndex = selected - 1;
       this.update(snapshot);
       return { consume: true };
     }
@@ -346,7 +346,7 @@ export class FleetList {
   }
 
   private openSelected(snapshot: FleetSnapshot): void {
-    const entry = snapshot.entries[this.selectedIndex];
+    const entry = snapshot.entries[this.selectionIn(snapshot.entries)];
     if (!entry || entry.kind === "main") {
       // `main` = return to the prompt; the native transcript is already shown.
       this.deactivate(snapshot);
@@ -418,11 +418,11 @@ export class FleetList {
   // ---- Rendering ----
 
   private renderBar(width: number, theme: Theme): string[] {
-    const rows = this.roster().entries.slice(1) as AgentEntry[];
+    const { entries } = this.roster();
+    const rows = entries.slice(1) as AgentEntry[];
     if (rows.length === 0) return [];
-    // Clamp locally so a render between a roster shrink and the next update()
-    // (e.g. on terminal resize) never loses the selection marker.
-    const sel = Math.min(this.selectedIndex, rows.length);
+    // Clamp locally in case rows have expired since the last update().
+    const sel = this.selectionIn(entries);
 
     const hint = this.active
       ? "↑↓ select · enter view · esc back"
@@ -442,6 +442,9 @@ export class FleetList {
     for (let a = start; a < start + visible; a++) {
       const row = rows[a];
       lines.push(this.renderAgentRow(a + 1, sel, row.record, width, theme));
+      if (row.record.status === "running" && row.record.stall) {
+        lines.push(truncateToWidth(renderWorkerStall(theme, "    ⎿ ", row.record.stall), width));
+      }
     }
     if (hiddenBelow > 0) lines.push(rightAlign("", theme.fg("dim", `↓ ${hiddenBelow} more`), width));
     // pi stacks below-editor widgets directly on its footer with no spacer (#351).

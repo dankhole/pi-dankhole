@@ -17,6 +17,7 @@ import { isAbsolute, join } from "node:path";
 import { type AgentSession, defineTool, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir, getSettingsListTheme } from "@earendil-works/pi-coding-agent";
 import { Container, isKeyRelease, Key, matchesKey, type ScrollViewScrollbar, type SettingItem, SettingsList, Spacer, Text } from "@earendil-works/pi-tui";
 import { type Static, Type } from "typebox";
+import type { StallMonitor, StallState } from "../session/stall-watch.js";
 import { abortable } from "./abortable.js";
 import { AgentManager, type SpawnOptions } from "./agent-manager.js";
 import { getAgentConversation, getDefaultMaxTurns, getGraceTurns, getRememberAgents, normalizeMaxTurns, SUBAGENT_TOOL_NAMES, setDefaultMaxTurns, setGraceTurns, setRememberAgents, steerAgent } from "./agent-runner.js";
@@ -31,7 +32,7 @@ import { checkModelScope, isScopeModelsEnabled, setScopeModelsEnabled } from "./
 import { createOutputFilePath, ensureOutputFile, getOutputTranscriptDefault, setOutputTranscriptDefault, streamToOutputFile, writeInitialEntry } from "./output-file.js";
 import { ParentLifecycle } from "./parent-lifecycle.js";
 import { forgetParentPrompt, rememberParentPrompt } from "./prompts.js";
-import { applyAndEmitLoaded, type SubagentsSettings, saveAndEmitChanged, type ToolDescriptionMode } from "./settings.js";
+import { applyAndEmitLoaded, type EditableSubagentsSettings, saveAndEmitChanged, type ToolDescriptionMode } from "./settings.js";
 import { getForegroundOutcomeNote, getStatusNote, partialOutputSuffix } from "./status-note.js";
 import { createStopSubagentTool } from "./stop-tool.js";
 import { type AgentInvocation, type AgentRecord, type NotificationDetails, type ViewerMarkdownMode, type WidgetMode } from "./types.js";
@@ -57,6 +58,7 @@ import { ConversationViewer, getConversationOverlayOptions, type ViewerBackgroun
 import { FleetList, type FleetUICtx } from "./ui/fleet-list.js";
 import { selectItem } from "./ui/select-item.js";
 import { getLifetimeCost, getLifetimeTotal, getSessionContextPercent, type LifetimeUsage, PendingUsagePool, toReportedUsage } from "./usage.js";
+import { renderWorkerStall, watchWorkerStall } from "./worker-stall.js";
 import { isWorktreeIsolationEnabled, setWorktreeIsolationEnabled } from "./worktree.js";
 import { escapeXml } from "./xml.js";
 
@@ -72,10 +74,14 @@ export function renderRunningAgentStatus(
   statsText: string,
   activity: string,
   theme: Pick<Theme, "fg">,
+  stall?: StallState,
 ): Container {
   const container = new Container();
   container.addChild(new Text(theme.fg("accent", frame) + (statsText ? " " + statsText : ""), 0, 0));
-  container.addChild(new Text(theme.fg("dim", `  ⎿  ${activity}`), 0, 0));
+  const activityLine = stall
+    ? renderWorkerStall(theme, "  ⎿  ", stall)
+    : theme.fg("dim", `  ⎿  ${activity}`);
+  container.addChild(new Text(activityLine, 0, 0));
   return container;
 }
 
@@ -242,7 +248,7 @@ function buildNotificationDetails(record: AgentRecord, resultMaxLen: number, act
   };
 }
 
-export default function (pi: ExtensionAPI) {
+export default function (pi: ExtensionAPI, monitor?: StallMonitor) {
   // Child AgentSessions load normal extensions. Re-entering this extension there
   // would create another manager and expose delegation tools inside a worker.
   if (inChildSessionContext()) return;
@@ -588,7 +594,7 @@ export default function (pi: ExtensionAPI) {
     });
   }, (record, message) => {
     pi.events.emit("subagents:steered", { id: record.id, message });
-  });
+  }, monitor);
 
   // Expose manager via Symbol.for() global registry for cross-package access.
   // Standard Node.js pattern for cross-package singletons (used by OpenTelemetry, etc.).
@@ -1374,7 +1380,7 @@ Terse command-style prompts produce shallow, generic work.
       if (isPartial || details.status === "running") {
         const frame = SPINNER[details.spinnerFrame ?? 0];
         const s = stats(details);
-        const status = renderRunningAgentStatus(frame, s, details.activity ?? "thinking…", theme);
+        const status = renderRunningAgentStatus(frame, s, details.activity ?? "thinking…", theme, details.stall);
         // Claude Code's hint, after the same 2s: a call that finishes quickly
         // never flashes it.
         if (details.backgroundHint && details.durationMs >= BACKGROUND_HINT_DELAY_MS) {
@@ -1538,6 +1544,19 @@ Terse command-style prompts produce shallow, generic work.
         fleet.ensureTimer();
         fleet.update();
         let record: AgentRecord | undefined;
+        let unsubscribeStall: (() => void) | undefined;
+        const wireStallPresentation = (rec: AgentRecord) => {
+          if (!monitor || !onUpdate) return;
+          // Foreground resume has no animation timer. Refresh only while the
+          // warning is visible, and once more to remove it on recovery.
+          unsubscribeStall = watchWorkerStall(rec, () => {
+            if (signal?.aborted) return;
+            onUpdate(textResult(`${rec.toolUses} tool uses...`, buildDetails(detailBaseFor(rec), rec, resumeState, {
+              activity: describeActivity(resumeState.activeTools, resumeState.responseText),
+              stall: rec.stall,
+            })));
+          });
+        };
         const wireTranscript = () => {
           const rec = manager.getRecord(existing.id);
           if (!rec?.session || !outputTranscript) return;
@@ -1547,14 +1566,21 @@ Terse command-style prompts produce shallow, generic work.
           rec.outputCleanup = streamToOutputFile(rec.session, rec.outputFile, rec.id, ctx.cwd, rec.session.messages.length);
         };
         // Live foreground resumes do not fire onStarted; reopened IDs do.
-        if (existing.session) wireTranscript();
+        if (existing.session) {
+          wireTranscript();
+          wireStallPresentation(existing);
+        }
         try {
           const resuming = manager.resume(params.resume, params.prompt, signal, {
             maxTurns: params.max_turns ?? resumeMaxTurns,
             onTurnEnd: resumeCallbacks.onTurnEnd,
             onToolActivity: resumeCallbacks.onToolActivity,
             onAssistantUsage: resumeCallbacks.onAssistantUsage,
-            onStarted: wireTranscript,
+            onStarted: () => {
+              wireTranscript();
+              const rec = manager.getRecord(existing.id);
+              if (rec) wireStallPresentation(rec);
+            },
           });
           // Live foreground resumes synchronously transition the record to
           // running without onStarted. Mount/re-arm after that transition.
@@ -1562,6 +1588,7 @@ Terse command-style prompts produce shallow, generic work.
           record = await resuming;
           if (record) record.description = resumeDescription;
         } finally {
+          unsubscribeStall?.();
           const rec = manager.getRecord(existing.id);
           try { rec?.outputCleanup?.(); } catch { /* best-effort final transcript flush */ }
           if (rec) rec.outputCleanup = undefined;
@@ -1740,6 +1767,7 @@ Terse command-style prompts produce shallow, generic work.
         // is set in onSessionCreated below, which fires before the first
         // assistant message — so nothing is spent while this reads zero.
         const fgRecord = fgId ? manager.getRecord(fgId) : undefined;
+        const stall = queuedAhead === undefined ? fgRecord?.stall : undefined;
         const details: AgentDetails = {
           ...detailBaseFor(fgRecord, agentInvocation),
           toolUses: fgState.toolUses,
@@ -1757,6 +1785,7 @@ Terse command-style prompts produce shallow, generic work.
           activity: queuedAhead === undefined
             ? describeActivity(fgState.activeTools, fgState.responseText)
             : `queued — waiting for a foreground slot${queuedAhead > 0 ? ` (${queuedAhead} ahead)` : ""}`,
+          stall,
           spinnerFrame: spinnerFrame % SPINNER.length,
           // One hint per batch, as in Claude Code: on the earliest call still
           // pending (a Map iterates in insertion order). ctrl+b takes them all.
@@ -2198,7 +2227,7 @@ Terse command-style prompts produce shallow, generic work.
       showModel: isShowModelEnabled(),
       sectionColors: isSectionColorsEnabled(),
       viewerMarkdown: getViewerMarkdown(),
-    } satisfies SubagentsSettings;
+    } satisfies EditableSubagentsSettings;
   }
 
   // Compile-time completeness guard for snapshotSettings(). If a field is added
@@ -2206,9 +2235,9 @@ Terse command-style prompts produce shallow, generic work.
   // fails to satisfy `never` — turning a silent settings-erasure bug into a
   // typecheck error. `npm run typecheck` runs in CI.
   type _NoMissingSettingsKeys =
-    Exclude<keyof SubagentsSettings, keyof ReturnType<typeof snapshotSettings>> extends never
+    Exclude<keyof EditableSubagentsSettings, keyof ReturnType<typeof snapshotSettings>> extends never
       ? true
-      : ["snapshotSettings() is missing a SubagentsSettings key"];
+      : ["snapshotSettings() is missing an editable settings key"];
   const _settingsSnapshotIsComplete: _NoMissingSettingsKeys = true;
   void _settingsSnapshotIsComplete;
 

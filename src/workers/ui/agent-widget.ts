@@ -6,10 +6,12 @@
  */
 
 import { truncateToWidth } from "@earendil-works/pi-tui";
+import type { StallState } from "../../session/stall-watch.js";
 import { renderAgentName } from "../agent-color.js";
 import type { AgentManager } from "../agent-manager.js";
 import type { AgentInvocation, AgentRecord, WidgetMode } from "../types.js";
 import { type ContextSessionLike, getLifetimeCost, getLifetimeTotal, getSessionContextPercent } from "../usage.js";
+import { renderWorkerStall } from "../worker-stall.js";
 
 // ---- Constants ----
 
@@ -70,6 +72,7 @@ export interface AgentDetails {
   status: "queued" | "running" | "completed" | "steered" | "aborted" | "stopped" | "error" | "background";
   /** Human-readable description of what the agent is currently doing. */
   activity?: string;
+  stall?: StallState;
   /** Current spinner frame index (for animated running indicator). */
   spinnerFrame?: number;
   /** Show the ctrl+b hint on this running foreground call's row — one row per batch. */
@@ -414,7 +417,9 @@ export class AgentWidget {
    */
   private renderWidget(tui: any, theme: Theme): string[] {
     const allAgents = this.widgetAgents();
-    const running = allAgents.filter(a => a.status === "running");
+    // Keep silent workers visible when the line budget hides older rows.
+    const running = allAgents.filter(a => a.status === "running")
+      .sort((a, b) => Number(!!b.stall) - Number(!!a.stall));
     const queued = allAgents.filter(a => a.status === "queued");
     const finished = allAgents.filter(a =>
       a.status !== "running" && a.status !== "queued" && a.completedAt
@@ -488,10 +493,13 @@ export class AgentWidget {
 
       const activity = a.preparingWorktree ? "preparing worktree…"
         : bg ? describeActivity(bg.activeTools, bg.responseText) : "thinking…";
+      const activityText = a.stall
+        ? renderWorkerStall(theme, " ⎿ ", a.stall)
+        : theme.fg("dim", ` ⎿ ${activity}`);
 
       runningLines.push([
         truncate(theme.fg("dim", "├─") + ` ${theme.fg("accent", frame)} ${renderAgentName(a.description, theme, { bold: true, fallbackColor: this.sectionColors() ? "text" : "muted" })} ${theme.fg("dim", "·")} ${fgPreservingNestedStyles(theme, "dim", statsText)}`),
-        truncate(theme.fg("dim", "│ ") + theme.fg("dim", ` ⎿ ${activity}`)),
+        truncate(theme.fg("dim", "│ ") + activityText),
       ]);
     }
 

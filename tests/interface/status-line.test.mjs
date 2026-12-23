@@ -690,6 +690,33 @@ test("without a custom editor the fallback is ONE row and narrow widths prioriti
   await emit(extension, "session_shutdown", f.ctx);
 });
 
+test("the model stall warning leads the row and keeps its target and action at 26 columns", async t => {
+  const saved = { TERM: process.env.TERM, NO_COLOR: process.env.NO_COLOR };
+  t.after(() => { for (const [key, value] of Object.entries(saved)) value === undefined ? delete process.env[key] : process.env[key] = value; });
+  process.env.TERM = "xterm-256color"; delete process.env.NO_COLOR;
+  const { extension } = await load();
+  const message = "main: no output 2m · Esc to stop · may still be thinking";
+  for (const name of ["dark", "light"]) {
+    const theme = getThemeByName(name);
+    const f = fixture({}, theme);
+    f.statuses.set("pi-dankhole:model-stall", message);
+    await emit(extension, "session_start", f.ctx);
+    f.data.branch = "feature/" + "long-branch-name-".repeat(10);
+    for (const width of [80, 120]) {
+      const [wide] = f.render(width);
+      assert.ok(wide.startsWith(theme.fg("warning", message)), `full warning at ${width} columns`);
+      assert.ok(visibleWidth(wide) <= width);
+    }
+    const [narrow] = f.render(26);
+    assert.ok(visibleWidth(narrow) <= 26);
+    assert.match(stripVTControlCharacters(narrow), /^main: no output 2m · Esc/);
+    assert.doesNotMatch(stripVTControlCharacters(narrow), /Q4 pending|last status/);
+    f.statuses.delete("pi-dankhole:model-stall");
+    assert.doesNotMatch(text(f), /main: no output/);
+    await emit(extension, "session_shutdown", f.ctx);
+  }
+});
+
 test("footer fields have five distinct restrained colors on dark/light and native context warnings win", async t => {
   intervals(t);
   const saved = { TERM: process.env.TERM, NO_COLOR: process.env.NO_COLOR, PI_NERD_FONTS: process.env.PI_NERD_FONTS };

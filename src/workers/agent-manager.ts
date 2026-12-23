@@ -18,12 +18,14 @@ import { statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
 import type { AgentSession, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { getDefaultMaxTurns, getRememberAgents, resumeAgent, runAgent, type ToolActivity } from "./agent-runner.js";
+import type { StallMonitor } from "../session/stall-watch.js";
+import { getDefaultMaxTurns, getRememberAgents, resumeAgent, runAgent, type ToolActivity, type WorkerStallWatch } from "./agent-runner.js";
 import { validateAgentConfig } from "./invocation-config.js";
 import { describeModel } from "./model-resolver.js";
 import { getOutputTranscriptDefault } from "./output-file.js";
 import type { AgentConfig, AgentInvocation, AgentRecord, IsolationMode, Pool, ThinkingLevel } from "./types.js";
 import { addUsage, type LifetimeUsage } from "./usage.js";
+import { setWorkerStall } from "./worker-stall.js";
 import { cleanupWorktree, createWorktree, isWorktreeIsolationEnabled, pruneWorktrees, } from "./worktree.js";
 
 export type OnAgentComplete = (record: AgentRecord) => void;
@@ -269,6 +271,7 @@ async function shutdownChildSession(session: AgentSession | undefined): Promise<
 
 export class AgentManager {
   private agents = new Map<string, AgentRecord>();
+  private stallLifetime = new AbortController();
   private cleanupInterval: ReturnType<typeof setInterval>;
   private onComplete?: OnAgentComplete;
   private onStart?: OnAgentStart;
@@ -328,6 +331,7 @@ export class AgentManager {
     onCompact?: OnAgentCompact,
     onUsage?: OnAgentUsage,
     onSteered?: OnAgentSteered,
+    private readonly stallMonitor?: StallMonitor,
   ) {
     this.onComplete = onComplete;
     this.onStart = onStart;
@@ -338,6 +342,16 @@ export class AgentManager {
     // Cleanup completed agents after 10 minutes (but keep sessions for resume)
     this.cleanupInterval = setInterval(() => this.cleanup(), 60_000);
     this.cleanupInterval.unref();
+  }
+
+  private stallWatchFor(record: AgentRecord): WorkerStallWatch | undefined {
+    if (!this.stallMonitor) return undefined;
+    return {
+      monitor: this.stallMonitor,
+      target: { scope: "worker", agentId: record.id, description: record.description },
+      managerLifetime: this.stallLifetime.signal,
+      onChange: stall => setWorkerStall(record, stall),
+    };
   }
 
   /** Update the max concurrent background agents limit. */
@@ -719,6 +733,7 @@ export class AgentManager {
     const detach = () => this.detachParentAbort(record);
 
     const promise = runAgent(ctx, prompt, {
+      stallWatch: this.stallWatchFor(record),
       config: record.config,
       description: record.description,
       pi,
@@ -1158,6 +1173,7 @@ export class AgentManager {
 
     try {
       this.settleOutcome(record, await resumeAgent(record.session, prompt, {
+        stallWatch: this.stallWatchFor(record),
         maxTurns: options?.maxTurns ?? record.config?.maxTurns ?? record.invocation?.maxTurns,
         onTurnEnd: options?.onTurnEnd,
         onToolActivity: (activity) => {
@@ -1273,6 +1289,7 @@ export class AgentManager {
     };
 
     const promise = resumeAgent(record.session, prompt, {
+      stallWatch: this.stallWatchFor(record),
       maxTurns: options.maxTurns ?? record.config?.maxTurns ?? record.invocation?.maxTurns,
       onTurnEnd: options.onTurnEnd,
       onToolActivity: (activity) => {
@@ -1486,6 +1503,7 @@ export class AgentManager {
    *   it (tests, teardown of a manager that never spawned) skips the prune.
    */
   async dispose(pi?: ExtensionAPI): Promise<void> {
+    this.stallLifetime.abort();
     clearInterval(this.cleanupInterval);
     // Clear queue — via dequeue, so anyone blocked in spawnAndWait is woken
     // rather than left awaiting a gate nothing will ever resolve.

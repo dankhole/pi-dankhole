@@ -257,6 +257,24 @@ describe("FleetList navigation", () => {
     expect(h.render().find(l => l.includes("one"))).toContain("○");
   });
 
+  it("promotes stalled workers only in passive display, keeping the highlighted worker in place", () => {
+    const first = makeRecord({ id: "first", description: "first job", startedAt: 1 });
+    const second = makeRecord({ id: "second", description: "second job", startedAt: 2 });
+    const h = harness([first, second]);
+    h.press(DOWN); // activate
+    h.press(DOWN); // select first
+    second.stall = { silentSince: Date.now() - 120_000, phase: "first_output" };
+    const lines = h.render(80);
+    expect(lines.findIndex(line => line.includes("second job"))).toBeGreaterThan(lines.findIndex(line => line.includes("first job")));
+    expect(lines.find(line => line.includes("first job"))).toContain("●");
+    expect(lines.find(line => line.includes("second job"))).toContain("○");
+    h.press(ESC);
+    const passive = h.render(80);
+    expect(passive.findIndex(line => line.includes("second job"))).toBeLessThan(passive.findIndex(line => line.includes("first job")));
+    h.fleet.dispose();
+    h.fleet.dispose();
+  });
+
   it("↑ above 'main' deactivates (returns to the prompt)", () => {
     const h = harness([makeRecord()]);
     h.press(DOWN); // activate, index 0

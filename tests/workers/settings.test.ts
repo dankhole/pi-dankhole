@@ -219,6 +219,16 @@ describe("settings persistence", () => {
     expect(existsSync(projectFile())).toBe(true);
   });
 
+  it("preserves a disabled stall warning override and drops invalid project values", () => {
+    writeGlobal({ stallWarningSeconds: 75 });
+    for (const bad of [-1, 1.5, "30", null, 2_147_484]) {
+      writeProject({ stallWarningSeconds: bad });
+      expect(loadSettings(projectDir)).toEqual({ stallWarningSeconds: 75 });
+    }
+    expect(saveSettings({ stallWarningSeconds: 0 }, projectDir)).toBe(true);
+    expect(loadSettings(projectDir)).toEqual({ stallWarningSeconds: 0 });
+  });
+
   it("round-trips defaultMaxTurns: 0 (unlimited marker)", () => {
     saveSettings({ defaultMaxTurns: 0 }, projectDir);
     expect(loadSettings(projectDir)).toEqual({ defaultMaxTurns: 0 });
@@ -655,7 +665,7 @@ describe("settings persistence", () => {
 
       expect(emit).toHaveBeenCalledWith("subagents:settings_loaded", { settings: {} });
       expect(result).toEqual({});
-      // No setters fired — defaults preserved
+      // Unrelated defaults remain untouched
       expect(appliers.setMaxConcurrent).not.toHaveBeenCalled();
       expect(appliers.setDefaultMaxTurns).not.toHaveBeenCalled();
       expect(appliers.setGraceTurns).not.toHaveBeenCalled();
@@ -663,6 +673,17 @@ describe("settings persistence", () => {
   });
 
   describe("saveAndEmitChanged", () => {
+    it("preserves a project threshold without copying an inherited threshold into project settings", () => {
+      writeGlobal({ stallWarningSeconds: 75 });
+      const save = () => saveAndEmitChanged({ maxConcurrent: 5 }, "Updated", vi.fn(), projectDir);
+      save();
+      expect(JSON.parse(readFileSync(projectFile(), "utf-8"))).not.toHaveProperty("stallWarningSeconds");
+      expect(loadSettings(projectDir).stallWarningSeconds).toBe(75);
+      writeProject({ stallWarningSeconds: 0 });
+      save();
+      expect(loadSettings(projectDir)).toEqual({ maxConcurrent: 5, stallWarningSeconds: 0 });
+    });
+
     it("persists, emits with persisted=true, and returns info toast on success", () => {
       const emit = vi.fn();
       const snapshot = { maxConcurrent: 5, graceTurns: 2 };

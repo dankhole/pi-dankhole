@@ -21,6 +21,7 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import type { StallMonitor, StallTarget, WatchOptions } from "../session/stall-watch.js";
 import { runInChildSessionContext } from "./child-context.js";
 import { buildParentContext, extractText } from "./context.js";
 import { detectEnv } from "./env.js";
@@ -366,7 +367,15 @@ export interface ToolActivity {
   toolName: string;
 }
 
+export interface WorkerStallWatch {
+  monitor: StallMonitor;
+  target: Extract<StallTarget, { scope: "worker" }>;
+  managerLifetime: AbortSignal;
+  onChange: NonNullable<WatchOptions["onChange"]>;
+}
+
 export interface RunOptions {
+  stallWatch?: WorkerStallWatch;
   /** ExtensionAPI instance — used for pi.exec() instead of execSync. */
   pi: ExtensionAPI;
   /** Manager-assigned id; suffixes session name to disambiguate parallel spawns (e.g. `Explore#a1b2c3d4`). */
@@ -523,7 +532,8 @@ function finalTurnError(session: AgentSession, startIndex = 0): string | undefin
 }
 
 /** The per-run callbacks a spawn and a resume share, plus the resolved turn limit. */
-type RunObserverOptions = Pick<RunOptions, "onTurnEnd" | "onTextDelta" | "onToolActivity" | "onAssistantUsage" | "onCompaction"> & {
+type RunObserverOptions = Pick<RunOptions,
+  "onTurnEnd" | "onTextDelta" | "onToolActivity" | "onAssistantUsage" | "onCompaction" | "signal" | "stallWatch"> & {
   /** Already resolved: undefined = unlimited. */
   maxTurns?: number;
 };
@@ -538,12 +548,48 @@ type RunObserverOptions = Pick<RunOptions, "onTurnEnd" | "onTextDelta" | "onTool
 function observeRun(session: AgentSession, options: RunObserverOptions) {
   let turnCount = 0;
   let currentMessageText = "";
+  const { stallWatch, signal } = options;
+  // A dependent signal avoids attaching every worker to a shared manager signal.
+  const lifetime = stallWatch && AbortSignal.any(signal ? [signal, stallWatch.managerLifetime] : [stallWatch.managerLifetime]);
+  let stall = stallWatch && !lifetime?.aborted ? stallWatch.monitor.watch(stallWatch.target, {
+    model: () => session.model,
+    onChange: stallWatch.onChange,
+  }) : undefined;
+  function stopStallWatch() {
+    const observer = stall;
+    stall = undefined;
+    lifetime?.removeEventListener("abort", stopStallWatch);
+    // Drop monitor state immediately, but never splice Pi's live session
+    // listener array from inside an event (including a subscriber's abort).
+    observer?.dispose();
+  }
+  let restoreTransform: (() => void) | undefined;
+  if (stall) {
+    lifetime?.addEventListener("abort", stopStallWatch, { once: true });
+    const agent = session.agent;
+    const previous = agent.transformContext;
+    // Pi runs this for assistant requests after preparation/compaction. Use the
+    // same boundary as the main context hook even with child extensions off.
+    const transform: NonNullable<typeof previous> = async (messages, signal) => {
+      const transformed = previous ? await previous.call(agent, messages, signal) : messages;
+      stall?.observe({ type: "context", signal: signal ?? agent.signal });
+      return transformed;
+    };
+    agent.transformContext = transform;
+    restoreTransform = () => { if (agent.transformContext === transform) agent.transformContext = previous; };
+  }
+
   const run = {
     steered: false,
     aborted: false,
-    unsubscribe: () => {},
+    unsubscribe() {
+      unsubscribe();
+      restoreTransform?.();
+      stopStallWatch();
+    },
   };
-  run.unsubscribe = session.subscribe((event: AgentSessionEvent) => {
+  const unsubscribe = session.subscribe((event: AgentSessionEvent) => {
+    stall?.observe(event);
     if (event.type === "turn_end") {
       turnCount++;
       options.onTurnEnd?.(turnCount);
@@ -553,6 +599,7 @@ function observeRun(session: AgentSession, options: RunObserverOptions) {
           session.steer("You have reached your turn limit. Wrap up immediately — provide your final answer now.");
         } else if (run.steered && turnCount >= options.maxTurns + graceTurns) {
           run.aborted = true;
+          stopStallWatch();
           session.abort();
         }
       }
@@ -1052,6 +1099,9 @@ export async function runAgent(
   };
 }
 
+type ResumeRunOptions = Pick<RunOptions,
+  "maxTurns" | "onTurnEnd" | "onToolActivity" | "onAssistantUsage" | "onCompaction" | "signal" | "stallWatch">;
+
 /**
  * Send a new prompt to an existing session (resume). A fresh run of the same
  * worker: the caller supplies its saved budget or an explicit fresh budget,
@@ -1060,7 +1110,7 @@ export async function runAgent(
 export async function resumeAgent(
   session: AgentSession,
   prompt: string,
-  options: Pick<RunOptions, "maxTurns" | "onTurnEnd" | "onToolActivity" | "onAssistantUsage" | "onCompaction" | "signal">,
+  options: ResumeRunOptions,
 ): Promise<{ text: string; failure?: string } & Pick<RunResult, "aborted" | "steered">> {
   // Boundary for the history fallback: the session already holds prior turns,
   // so only assistant text produced by THIS resume prompt counts as its output

@@ -2,6 +2,7 @@ import { stripVTControlCharacters } from "node:util";
 import { type ExtensionAPI, type ExtensionContext, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { formatTokens, hasNerdFonts } from "../../vendor/powerline/footer-helpers.ts";
+import { MODEL_STALL_EVENT } from "../session/stall-watch.js";
 import { codexWindowLabel, createCodexStatus } from "./codex-status.ts";
 import { readCodexUsage } from "./codex-usage.ts";
 import { installInputBar } from "./input-bar.ts";
@@ -180,8 +181,11 @@ export function registerStatusLine(pi: ExtensionAPI, enabled: boolean, {
         // Multiply before dividing so exact integer percentages (e.g. 7%) stay exact.
         const compactRemaining = compaction?.enabled && tokens != null && threshold != null && Number.isFinite(threshold) && threshold > 0
           ? Math.max(0, (threshold - tokens) * 100 / threshold) : undefined;
-        const segments: { text: string; priority: number; clip?: boolean }[] = [];
-        const add = (text: string, priority: number, clip = false) => segments.push({ text, priority, clip });
+        const segments: { text: string; priority: number; clip: boolean | number }[] = [];
+        const add = (text: string, priority: number, clip: boolean | number = false) => segments.push({ text, priority, clip });
+        const statuses = footerData.getExtensionStatuses();
+        const stallWarning = clean(statuses.get(MODEL_STALL_EVENT) ?? "");
+        if (stallWarning) add(fg("warning", stallWarning), 110, visibleWidth(stallWarning));
         if (branch) add(fg("success", `${nerd ? "" : plain ? "git" : "⎇"} ${clean(branch)}`), 80, true);
         add((percent ?? 0) > 90 ? fg("error", contextText) : (percent ?? 0) > 70 ? fg("warning", contextText) : paint(theme, "context", contextText), 85);
         if (compaction?.enabled === false) add(fg("dim", "auto off"), 84);
@@ -223,9 +227,8 @@ export function registerStatusLine(pi: ExtensionAPI, enabled: boolean, {
             add(fg("dim", `${plain ? "->" : "→"} ${clean(cachedDestination.destination)}`), 10, true);
           }
         }
-        const statuses = footerData.getExtensionStatuses();
         for (const [key, value] of [...statuses].sort(([a], [b]) => a.localeCompare(b))) {
-          if (key === "subagents" || key === "mcp") continue;
+          if (key === MODEL_STALL_EVENT || key === "subagents" || key === "mcp") continue;
           const status = clean(value);
           const timer = key === "compact-tools:chat-timer";
           if (status) add(timer ? paint(theme, "elapsed", status) : fg("dim", status), timer ? 100 : 95, true);
@@ -241,7 +244,8 @@ export function registerStatusLine(pi: ExtensionAPI, enabled: boolean, {
         for (const segment of ranked) {
           const space = selected.size ? 1 : 0;
           const available = remaining - space;
-          const cap = fullWidth <= budget || !segment.clip ? available : Math.min(available, Math.max(12, Math.floor(width / 3)));
+          const preferredClipWidth = typeof segment.clip === "number" ? segment.clip : 12;
+          const cap = fullWidth <= budget || !segment.clip ? available : Math.min(available, Math.max(preferredClipWidth, Math.floor(width / 3)));
           const size = visibleWidth(segment.text);
           if (size > cap && (!segment.clip || cap < 4)) continue;
           const value = size <= cap ? segment.text : truncateToWidth(segment.text, cap, plain ? "..." : "…");
