@@ -125,18 +125,18 @@ test("actual idle frame has outer whitespace and three native input rows with to
     const plain = lines.map(stripVTControlCharacters);
     assert.equal(lines.length, 5, `${width}: outer spacing, no separate footer/status row`);
     assert.equal(lines[0], "");
-    assert.equal(lines.at(-1), "");
+    assert.equal(lines[1], "");
     assert.deepEqual(f.footer.render(width), []);
     assert.ok(lines.every(line => visibleWidth(line) <= width));
-    assert.match(plain[1], /^─ DeepSeek V4 Pro high › pi-playground ─/);
-    assert.equal(plain[3], "─".repeat(width));
-    assert.ok(lines[2].includes(CURSOR_MARKER), "native IME cursor marker survives");
-    assert.equal(visibleWidth(lines[2].slice(0, lines[2].indexOf(CURSOR_MARKER))), 1, "idle input cursor has one column of left padding");
+    assert.match(plain[2], /^─ DeepSeek V4 Pro high › pi-playground ─/);
+    assert.equal(plain[4], "─".repeat(width));
+    assert.ok(lines[3].includes(CURSOR_MARKER), "native IME cursor marker survives");
+    assert.equal(visibleWidth(lines[3].slice(0, lines[3].indexOf(CURSOR_MARKER))), 1, "idle input cursor has one column of left padding");
     const expected = width >= 150 ? ["main", "31k/1.0M", "↑19k", "↓7.6k", "$0", "12m", "Q4 pending", "worker idle"] : ["31k/1.0M", "12m", "Q4 pending", "worker idle"];
-    for (const field of expected) assert.ok(plain[1].includes(field), `${width}: ${field}: ${plain[1]}`);
-    assert.ok(!/R28k|W2.0k|CH|MCP/.test(plain[1]));
-    assert.ok(plain[1].endsWith("Q4 pending"), "stats end at the right edge, not padded on their right");
-    assert.equal(visibleWidth(lines[1]), width);
+    for (const field of expected) assert.ok(plain[2].includes(field), `${width}: ${field}: ${plain[2]}`);
+    assert.ok(!/R28k|W2.0k|CH|MCP/.test(plain[2]));
+    assert.ok(plain[2].endsWith("Q4 pending"), "stats end at the right edge, not padded on their right");
+    assert.equal(visibleWidth(lines[2]), width);
     if (process.env.COMPACT_INPUT_SAMPLE_DIR) {
       mkdirSync(process.env.COMPACT_INPUT_SAMPLE_DIR, { recursive: true });
       // Resolve Pi's zero-width cursor protocol as TUI does for terminal output.
@@ -159,7 +159,7 @@ test("Codex quota appears in the input border without adding a footer row", asyn
   await new Promise(resolve => setImmediate(resolve));
   const lines = f.lines(150).map(plainInput);
   assert.equal(lines.length, 5);
-  assert.match(lines[1], /Codex left: 5h 78% \/ 7d 50%/);
+  assert.match(lines[2], /Codex left: 5h 78% \/ 7d 50%/);
   assert.deepEqual(f.footer.render(150), []);
 });
 
@@ -169,13 +169,13 @@ test("model breadcrumb omits the LiteLLM suffix without changing model configura
   for (const suffix of ["LiteLLM", "liteLLM"]) {
     const name = `Claude Opus 5.5 (${suffix})`;
     f.ctx.model.name = name;
-    const row = stripVTControlCharacters(f.editor.render(150)[1]);
+    const row = stripVTControlCharacters(f.editor.render(150)[2]);
     assert.match(row, /^─ Claude Opus 5\.5 high › pi-playground /);
     assert.doesNotMatch(row, /litellm/i);
     assert.equal(f.ctx.model.name, name);
   }
   f.ctx.model.name = "Other Model (preview)";
-  assert.match(stripVTControlCharacters(f.editor.render(150)[1]), /Other Model \(preview\) high/);
+  assert.match(stripVTControlCharacters(f.editor.render(150)[2]), /Other Model \(preview\) high/);
 });
 
 test("typed input has exactly one native left-padding column without adding a blank row", async t => {
@@ -186,16 +186,16 @@ test("typed input has exactly one native left-padding column without adding a bl
   let rows = editor.render(100);
   assert.equal(editor.getPaddingX(), 1);
   assert.equal(rows.length, 5, "existing outer blanks and three native rows only");
-  assert.equal(rows[0], ""); assert.equal(rows.at(-1), "");
-  assert.match(stripVTControlCharacters(rows[2]), /^ hello/);
-  assert.equal(visibleWidth(rows[2].slice(0, rows[2].indexOf(CURSOR_MARKER))), 6);
+  assert.equal(rows[0], ""); assert.equal(rows[1], "");
+  assert.match(stripVTControlCharacters(rows[3]), /^ hello/);
+  assert.equal(visibleWidth(rows[3].slice(0, rows[3].indexOf(CURSOR_MARKER))), 6);
   assert.equal(editor.getText(), "hello", "padding is geometry, not inserted text");
   editor.handleInput("\x05"); editor.handleInput("\n"); editor.handleInput("world");
   rows = editor.render(100);
   assert.equal(rows.length, 6, "multiline input adds only its native text row");
-  assert.match(stripVTControlCharacters(rows[2]), /^ hello/);
-  assert.match(stripVTControlCharacters(rows[3]), /^ world/);
-  assert.equal(visibleWidth(rows[3].slice(0, rows[3].indexOf(CURSOR_MARKER))), 6);
+  assert.match(stripVTControlCharacters(rows[3]), /^ hello/);
+  assert.match(stripVTControlCharacters(rows[4]), /^ world/);
+  assert.equal(visibleWidth(rows[4].slice(0, rows[4].indexOf(CURSOR_MARKER))), 6);
   assert.ok(rows.every(line => visibleWidth(line) <= 100));
   assert.deepEqual(f.footer.render(100), []);
 });
@@ -206,12 +206,12 @@ test("real host appearance copying cannot remove or expand the one-column input 
   assert.equal(f.host.defaultEditor.getPaddingX(), 0, "host starts with native zero padding");
   editor.handleInput("host draft");
   let rows = editor.render(100);
-  assert.match(stripVTControlCharacters(rows[2]), /^ host draft/);
+  assert.match(stripVTControlCharacters(rows[3]), /^ host draft/);
   assert.equal(editor.getPaddingX(), 1);
   f.host.defaultEditor.setPaddingX(3);
   editor.setPaddingX(3); // Same public appearance update used by the host.
   rows = editor.render(100);
-  assert.match(stripVTControlCharacters(rows[2]), /^ host draft/);
+  assert.match(stripVTControlCharacters(rows[3]), /^ host draft/);
   assert.equal(editor.getPaddingX(), 1, "local inset stays one column after native appearance updates");
   assert.equal(f.host.defaultEditor.getPaddingX(), 3, "the extension never changes native host settings");
   assert.equal(editor.getText(), "host draft");
@@ -234,9 +234,9 @@ test("native padded wrapping, cursor geometry and Unicode stay bounded through n
       native.setPaddingX(width >= 4 ? 1 : 0);
       const rows = editor.render(width);
       const reference = native.render(width);
-      assert.deepEqual(rows.slice(2, -2), reference.slice(1, -1), `${width}: native text wrapping and cursor are unchanged`);
+      assert.deepEqual(rows.slice(3, -1), reference.slice(1, -1), `${width}: native text wrapping and cursor are unchanged`);
       assert.ok(rows.every(line => visibleWidth(line) <= width), `${width}: ${JSON.stringify(rows)}`);
-      assert.equal(rows[0], ""); assert.equal(rows.at(-1), "");
+      assert.equal(rows[0], ""); assert.equal(rows[1], "");
       assert.equal(editor.getText(), value);
       assert.equal(editor.getPaddingX(), width >= 4 ? 1 : 0);
     }
@@ -246,24 +246,24 @@ test("native padded wrapping, cursor geometry and Unicode stay bounded through n
 test("keep-awake mode adds only a leading cup with bounded native borders and plain fallback", async t => {
   environment(t, { TERM: "xterm-256color", NO_COLOR: undefined, PI_NERD_FONTS: "0" });
   const off = await fixture(t);
-  assert.doesNotMatch(stripVTControlCharacters(off.editor.render(150)[1]), /☕|\[awake\]/);
+  assert.doesNotMatch(stripVTControlCharacters(off.editor.render(150)[2]), /☕|\[awake\]/);
   const f = await fixture(t, true);
   for (const appearance of ["dark", "light"]) {
     f.theme(appearance); f.editor.invalidate();
     const lines = f.lines(150);
     assert.equal(lines.length, 5, "no extra status row");
-    assert.match(stripVTControlCharacters(lines[1]), /^─ ☕─ DeepSeek V4 Pro high › pi-playground /);
-    assert.equal(visibleWidth(lines[1]), 150, "metrics remain aligned to the right edge");
+    assert.match(stripVTControlCharacters(lines[2]), /^─ ☕─ DeepSeek V4 Pro high › pi-playground /);
+    assert.equal(visibleWidth(lines[2]), 150, "metrics remain aligned to the right edge");
     assert.deepEqual(f.footer.render(150), []);
   }
   f.editor.setWorkingStatusIndicator({ renderInBorder: () => "Working", renderSpinnerInBorder: () => "*" });
-  assert.match(stripVTControlCharacters(f.editor.render(150)[1]), /☕.*Working/);
+  assert.match(stripVTControlCharacters(f.editor.render(150)[2]), /☕.*Working/);
   for (const width of [1, 2, 8, 15, 16, 20, 30, 40, 80, 150]) {
     assert.ok(f.editor.render(width).every(line => visibleWidth(line) <= width), `width ${width}`);
   }
   for (const [key, value] of [["NO_COLOR", "1"], ["TERM", "dumb"]]) {
     process.env[key] = value;
-    const row = f.editor.render(150)[1];
+    const row = f.editor.render(150)[2];
     assert.ok(row.startsWith("- [awake] - DeepSeek V4 Pro high > pi-playground "));
     assert.doesNotMatch(row.slice(0, row.indexOf("pi-playground")), /\x1b/);
     for (const width of [8, 16, 20, 40, 150]) assert.ok(f.editor.render(width).every(line => visibleWidth(line) <= width));
@@ -279,7 +279,7 @@ test("thinking is separately colored beside the model and follows live selection
   const fieldColor = (line, field) => [...line.slice(0, line.indexOf(field)).matchAll(/\x1b\[[0-9;]*m/g)].at(-1)?.[0];
   for (const name of ["dark", "light"]) {
     f.theme(name); editor.invalidate();
-    const row = editor.render(100)[1];
+    const row = editor.render(100)[2];
     assert.match(stripVTControlCharacters(row), /DeepSeek V4 Pro high › pi-playground/);
     assert.notEqual(fieldColor(row, "DeepSeek"), fieldColor(row, "high"), `${name}: model and thinking colors differ`);
     assert.ok(fieldColor(row, "high"));
@@ -287,16 +287,16 @@ test("thinking is separately colored beside the model and follows live selection
   const before = f.renders;
   await emit(f.extension, "thinking_level_select", f.ctx, { level: "xhigh" });
   assert.equal(f.renders, before + 1);
-  assert.match(stripVTControlCharacters(editor.render(100)[1]), /DeepSeek V4 Pro xhi ›/);
+  assert.match(stripVTControlCharacters(editor.render(100)[2]), /DeepSeek V4 Pro xhi ›/);
   assert.deepEqual(f.footer.render(150), []);
   // The event is the fresh source; ctx may still contain the previous level.
   assert.equal(f.ctx.thinkingLevel, "high");
   const next = { ...f.ctx, thinkingLevel: "off", model: { ...f.ctx.model, name: "New Model" } };
   await emit(f.extension, "model_select", next);
-  assert.match(stripVTControlCharacters(editor.render(100)[1]), /New Model thinking off ›/);
+  assert.match(stripVTControlCharacters(editor.render(100)[2]), /New Model thinking off ›/);
   next.model = { ...next.model, reasoning: false };
   await emit(f.extension, "model_select", next);
-  assert.match(stripVTControlCharacters(editor.render(100)[1]), /New Model ›/);
+  assert.match(stripVTControlCharacters(editor.render(100)[2]), /New Model ›/);
   assert.equal(f.editor, editor);
   assert.equal(editor.getText(), "preserved draft");
   next.model = { ...next.model, reasoning: true };
@@ -306,10 +306,10 @@ test("thinking is separately colored beside the model and follows live selection
     assert.ok(editor.render(width).every(line => visibleWidth(line) <= width), String(width));
   }
   process.env.NO_COLOR = "1";
-  assert.ok(editor.render(100)[1].startsWith("- New Model thinking off > pi-playground "));
-  assert.ok(!/\x1b/.test(editor.render(100)[1].split("pi-playground")[0]), "breadcrumb is uncolored");
+  assert.ok(editor.render(100)[2].startsWith("- New Model thinking off > pi-playground "));
+  assert.ok(!/\x1b/.test(editor.render(100)[2].split("pi-playground")[0]), "breadcrumb is uncolored");
   delete process.env.NO_COLOR; process.env.TERM = "dumb";
-  assert.ok(editor.render(100)[1].startsWith("- New Model thinking off > pi-playground "));
+  assert.ok(editor.render(100)[2].startsWith("- New Model thinking off > pi-playground "));
 });
 
 test("all native input, cursor editing, multiline submit, history and bracketed paste are unchanged", async t => {
@@ -328,7 +328,7 @@ test("all native input, cursor editing, multiline submit, history and bracketed 
   e.addToHistory("older prompt"); e.setText("");
   e.render(100); e.handleInput("\x1b[A");
   assert.equal(e.getText(), "older prompt");
-  assert.match(plainInput(e.render(100)[2]), /^ older prompt/, "history uses the native padded text lane");
+  assert.match(plainInput(e.render(100)[3]), /^ older prompt/, "history uses the native padded text lane");
   e.handleInput("\x1b[B"); assert.equal(e.getText(), "");
   const pasted = "pasted\n".repeat(20);
   e.handleInput("\x1b[200~" + pasted + "\x1b[201~");
@@ -374,19 +374,19 @@ test("outer spacing translates native text and autocomplete mouse coordinates", 
   editor.setText("hello\nworld");
   let rows = editor.render(100);
   const click = (x, y) => editor.handleMouse({ type: "click", button: "left", x, y, width: 100, height: rows.length });
-  assert.equal(click(0, 2)?.handled, true, "left-padding clicks clamp to the start of native text");
+  assert.equal(click(0, 3)?.handled, true, "left-padding clicks clamp to the start of native text");
   assert.deepEqual(editor.getCursor(), { line: 0, col: 0 });
-  assert.equal(click(1, 2)?.handled, true);
+  assert.equal(click(1, 3)?.handled, true);
   assert.deepEqual(editor.getCursor(), { line: 0, col: 0 });
-  assert.equal(click(3, 2)?.handled, true);
+  assert.equal(click(3, 3)?.handled, true);
   assert.deepEqual(editor.getCursor(), { line: 0, col: 2 });
-  assert.equal(click(2, 3)?.handled, true);
+  assert.equal(click(2, 4)?.handled, true);
   assert.deepEqual(editor.getCursor(), { line: 1, col: 1 });
   const cursor = editor.getCursor();
   assert.equal(click(0, 0), undefined, "top whitespace is not an input row");
-  assert.equal(click(0, rows.length - 1), undefined, "bottom whitespace is not an input row");
+  assert.equal(click(0, 1), undefined, "second top spacer is not an input row");
   assert.deepEqual(editor.getCursor(), cursor);
-  assert.ok(rows[3].includes(CURSOR_MARKER), "cursor marker tracks native second line");
+  assert.ok(rows[4].includes(CURSOR_MARKER), "cursor marker tracks native second line");
   let completed;
   editor.setAutocompleteProvider({
     async getSuggestions() { return { prefix: "he", items: [{ value: "hello", label: "hello" }, { value: "help", label: "help" }] }; },
@@ -396,7 +396,7 @@ test("outer spacing translates native text and autocomplete mouse coordinates", 
   await new Promise(resolve => setImmediate(resolve));
   rows = editor.render(100);
   const choiceRow = rows.findIndex(line => stripVTControlCharacters(line).includes("help"));
-  assert.ok(choiceRow >= 4, "completion remains below the shifted bottom border");
+  assert.ok(choiceRow >= 5, "completion remains below the shifted bottom border");
   assert.ok(stripVTControlCharacters(rows[choiceRow]).startsWith(" "), "native completion list shares the text inset");
   for (const width of [4, 8, 16, 40, 100]) {
     assert.ok(editor.render(width).every(line => visibleWidth(line) <= width), `${width}: padded completions stay bounded`);
@@ -405,17 +405,17 @@ test("outer spacing translates native text and autocomplete mouse coordinates", 
   assert.equal(click(4, choiceRow)?.handled, true);
   assert.equal(completed, "help");
   assert.equal(editor.getText(), "help");
-  assert.equal(editor.render(100).at(-1), "");
+  assert.equal(editor.render(100)[1], "");
   editor.setText("界e\u0301🙂"); rows = editor.render(100);
-  assert.equal(click(1, 2)?.handled, true);
+  assert.equal(click(1, 3)?.handled, true);
   assert.deepEqual(editor.getCursor(), { line: 0, col: 0 });
-  assert.equal(click(3, 2)?.handled, true);
+  assert.equal(click(3, 3)?.handled, true);
   assert.deepEqual(editor.getCursor(), { line: 0, col: 1 });
-  assert.equal(click(4, 2)?.handled, true);
+  assert.equal(click(4, 3)?.handled, true);
   assert.deepEqual(editor.getCursor(), { line: 0, col: 3 }, "native grapheme hit testing includes the left inset");
   rows = editor.render(100);
-  assert.match(plainInput(rows[2]), /^ 界e\u0301🙂/);
-  assert.equal(visibleWidth(rows[2].slice(0, rows[2].indexOf(CURSOR_MARKER))), 4, "IME cursor follows the native wide/combining click position");
+  assert.match(plainInput(rows[3]), /^ 界e\u0301🙂/);
+  assert.equal(visibleWidth(rows[3].slice(0, rows[3].indexOf(CURSOR_MARKER))), 4, "IME cursor follows the native wide/combining click position");
 });
 
 test("working status embeds in the SAME frame; scroll indicators, Unicode, resize and theme changes stay bounded", async t => {
@@ -426,11 +426,11 @@ test("working status embeds in the SAME frame; scroll indicators, Unicode, resiz
   e.setWorkingStatusIndicator({ renderInBorder: () => "Working", renderSpinnerInBorder: () => "*" });
   const busy = e.render(100).map(stripVTControlCharacters);
   assert.equal(busy.length, 5);
-  assert.ok(busy[1].includes("DeepSeek V4 Pro") && busy[1].includes("Working"));
+  assert.ok(busy[2].includes("DeepSeek V4 Pro") && busy[2].includes("Working"));
   e.setWorkingStatusIndicator(undefined);
   e.setText(Array.from({ length: 30 }, (_, i) => `${i} 界e\u0301🙂`).join("\n"));
   let rows = e.render(100).map(stripVTControlCharacters);
-  assert.match(rows[1], /↑ \d+ more/);
+  assert.match(rows[2], /↑ \d+ more/);
   e.handleInput("\x01"); e.handleInput("\x1b[H");
   // Native Editor cannot wrap a two-column grapheme into a one-column text lane.
   // Keep that upstream behavior; usable narrow frames, and every footer, remain bounded.
@@ -444,12 +444,12 @@ test("working status embeds in the SAME frame; scroll indicators, Unicode, resiz
   const dark = e.render(100);
   f.theme("light"); e.invalidate();
   const light = e.render(100);
-  assert.notEqual(light[1], dark[1]);
-  assert.equal(stripVTControlCharacters(light[1]), stripVTControlCharacters(dark[1]));
+  assert.notEqual(light[2], dark[2]);
+  assert.equal(stripVTControlCharacters(light[2]), stripVTControlCharacters(dark[2]));
   f.ctx.model = { ...f.ctx.model, name: "New Model" };
   f.ctx.cwd = "/new/location";
   await emit(f.extension, "model_select", f.ctx);
-  assert.match(stripVTControlCharacters(e.render(100)[1]), /New Model high › location/);
+  assert.match(stripVTControlCharacters(e.render(100)[2]), /New Model high › location/);
 });
 
 test("border text sanitizes untrusted model/path and has ASCII/uncolored fallback", async t => {
@@ -457,14 +457,14 @@ test("border text sanitizes untrusted model/path and has ASCII/uncolored fallbac
   const f = await fixture(t);
   f.ctx.model.name = "safe\x1b[2J\x1b]0;evil\x07model\r\n界";
   f.ctx.cwd = "/work/folder\x1b]52;c;bad\x07\tname";
-  let line = f.editor.render(100)[1];
+  let line = f.editor.render(100)[2];
   assert.ok(!/\x1b\]|\x1b\[2J|[\r\n\t]/.test(line));
   assert.ok(stripVTControlCharacters(line).includes("safemodel"));
   process.env.NO_COLOR = "1";
   f.ctx.model.name = "Model"; f.ctx.cwd = "/work/folder";
   const lines = f.lines(100);
   assert.deepEqual(f.footer.render(100), []);
-  assert.ok(lines[1].startsWith("- Model high > folder "), "local breadcrumb decoration uncolored; remaining native border keeps its styling");
+  assert.ok(lines[2].startsWith("- Model high > folder "), "local breadcrumb decoration uncolored; remaining native border keeps its styling");
 });
 
 test("stats share the top border with native busy/overflow cues, stay live, and never add a row", async t => {
@@ -482,7 +482,7 @@ test("stats share the top border with native busy/overflow cues, stay live, and 
   const palettes = [];
   for (const name of ["dark", "light"]) {
     f.theme(name); editor.invalidate(); f.footer.invalidate();
-    const row = editor.render(150)[1];
+    const row = editor.render(150)[2];
     const text = stripVTControlCharacters(row);
     assert.match(text, /^─ GPT-6 Astra high › Projects /);
     for (const field of fields) assert.ok(text.includes(field), field);
@@ -497,16 +497,16 @@ test("stats share the top border with native busy/overflow cues, stay live, and 
   }
   assert.ok(palettes[0].every((color, index) => color !== palettes[1][index]));
   f.statuses.set("compact-tools:chat-timer", "1h 17m");
-  assert.ok(stripVTControlCharacters(editor.render(150)[1]).endsWith("1h 17m"));
+  assert.ok(stripVTControlCharacters(editor.render(150)[2]).endsWith("1h 17m"));
   editor.setWorkingStatusIndicator({ renderInBorder: () => "Working", renderSpinnerInBorder: () => "*" });
   let rows = editor.render(150).map(stripVTControlCharacters);
-  assert.ok(rows[1].includes("Working"));
-  for (const field of fields.slice(0, -1)) assert.ok(rows[1].includes(field), field);
+  assert.ok(rows[2].includes("Working"));
+  for (const field of fields.slice(0, -1)) assert.ok(rows[2].includes(field), field);
   editor.setText(Array.from({ length: 30 }, (_, i) => `${i} 界e\u0301🙂`).join("\n"));
   rows = editor.render(150).map(stripVTControlCharacters);
-  assert.match(rows[1], /↑ \d+ more/);
-  assert.ok(rows[1].includes("Working") || rows[1].includes("*"), "Pi chooses the native spinner when both cues compete");
-  assert.ok(rows[1].endsWith("1h 17m"));
+  assert.match(rows[2], /↑ \d+ more/);
+  assert.ok(rows[2].includes("Working") || rows[2].includes("*"), "Pi chooses the native spinner when both cues compete");
+  assert.ok(rows[2].endsWith("1h 17m"));
   for (const width of [3, 8, 15, 16, 20, 25, 40, 60, 80, 100, 150]) {
     assert.ok(editor.render(width).every(line => visibleWidth(line) <= width), String(width));
     assert.deepEqual(f.footer.render(width), []);
@@ -514,7 +514,7 @@ test("stats share the top border with native busy/overflow cues, stay live, and 
   editor.setText(""); editor.setWorkingStatusIndicator(undefined);
   for (const [key, value] of [["NO_COLOR", "1"], ["TERM", "dumb"]]) {
     process.env[key] = value;
-    const row = editor.render(150)[1];
+    const row = editor.render(150)[2];
     assert.ok(stripVTControlCharacters(row).includes("in:2.2M"));
     assert.ok(!row.slice(row.indexOf("135k/272k")).includes("\x1b"), "stats are uncolored");
   }
@@ -544,7 +544,7 @@ test("live compaction thresholds and rounded costs agree in the input border and
   const fields = ["203k/272k", "19% to compact", "~$98"];
   for (const name of ["dark", "light"]) {
     f.theme(name); f.editor.invalidate(); f.footer.invalidate();
-    const row = f.editor.render(150)[1];
+    const row = f.editor.render(150)[2];
     for (const field of fields) assert.ok(stripVTControlCharacters(row).includes(field), `${name}: ${field}`);
     assert.match(stripVTControlCharacters(row), /^─ ☕─/);
     assert.equal(visibleWidth(row), 150);
@@ -552,18 +552,18 @@ test("live compaction thresholds and rounded costs agree in the input border and
   }
   const contextBefore = contextReads, entriesBefore = entryReads;
   f.settings.compaction.reserveTokens = 72000;
-  assert.ok(stripVTControlCharacters(f.editor.render(150)[1]).includes("0% to compact"));
+  assert.ok(stripVTControlCharacters(f.editor.render(150)[2]).includes("0% to compact"));
   f.settings.compaction.enabled = false;
-  assert.match(stripVTControlCharacters(f.editor.render(150)[1]), /auto off/);
-  assert.doesNotMatch(stripVTControlCharacters(f.editor.render(150)[1]), /% to compact/);
+  assert.match(stripVTControlCharacters(f.editor.render(150)[2]), /auto off/);
+  assert.doesNotMatch(stripVTControlCharacters(f.editor.render(150)[2]), /% to compact/);
   f.settings.compaction.enabled = true;
   f.settings.compaction.modelOverrides = { "test/test-model": { reserveTokens: 22000 } };
-  assert.ok(stripVTControlCharacters(f.editor.render(150)[1]).includes("19% to compact"));
+  assert.ok(stripVTControlCharacters(f.editor.render(150)[2]).includes("19% to compact"));
   assert.equal(contextReads, contextBefore, "effective settings changes retain the context projection cache");
   assert.equal(entryReads, entriesBefore, "effective settings changes retain precise cumulative accounting");
   for (const [key, value] of [["NO_COLOR", "1"], ["TERM", "dumb"]]) {
     process.env[key] = value;
-    const row = f.editor.render(150)[1];
+    const row = f.editor.render(150)[2];
     for (const field of fields) assert.ok(stripVTControlCharacters(row).includes(field));
     assert.doesNotMatch(row.slice(row.indexOf("203k/272k")), /\x1b/);
     for (let width = 1; width <= 160; width++) assert.ok(f.editor.render(width).every(line => visibleWidth(line) <= width));
@@ -601,16 +601,16 @@ test("input-border countdown honors default, zero, full and custom cutoffs witho
     for (const [nextTokens, countdown] of cases) {
       tokens = nextTokens;
       const rows = f.lines(150);
-      const row = stripVTControlCharacters(rows[1]);
+      const row = stripVTControlCharacters(rows[2]);
       assert.equal(rows.length, 5);
-      assert.equal(visibleWidth(rows[1]), 150);
+      assert.equal(visibleWidth(rows[2]), 150);
       assert.match(row, /\/200k/);
       if (countdown === undefined) assert.doesNotMatch(row, /% to compact/);
       else assert.match(row, new RegExp(`(?:^| )${countdown}% to compact(?: |$)`));
       assert.deepEqual(f.footer.render(150), []);
     }
     f.settings.compaction.reserveTokens = 200000; // Invalid/nonpositive trigger cannot leave an old countdown.
-    assert.doesNotMatch(stripVTControlCharacters(f.editor.render(150)[1]), /% to compact/);
+    assert.doesNotMatch(stripVTControlCharacters(f.editor.render(150)[2]), /% to compact/);
     await emit(f.extension, "session_shutdown", f.ctx);
   }
 });
@@ -706,8 +706,8 @@ test("assigned native border functions survive renders, and real host ! bash/thi
   for (const width of [20, 100, 150]) {
     const lines = editor.render(width);
     assert.equal(editor.borderColor, assigned);
-    assert.ok(lines[1].includes("\x1b[35m"));
-    assert.equal(lines.at(-2), assigned("─".repeat(width)));
+    assert.ok(lines[2].includes("\x1b[35m"));
+    assert.equal(lines.at(-1), assigned("─".repeat(width)));
   }
   editor.setText("!echo test");
   assert.equal(f.host.isBashMode, true, "real host onChange enters bash mode");
@@ -715,13 +715,13 @@ test("assigned native border functions survive renders, and real host ! bash/thi
   for (let i = 0; i < 3; i++) {
     const lines = editor.render(100);
     assert.equal(editor.borderColor, bashBorder);
-    assert.equal(lines.at(-2), themeModule.theme.getBashModeBorderColor()("─".repeat(100)));
+    assert.equal(lines.at(-1), themeModule.theme.getBashModeBorderColor()("─".repeat(100)));
   }
   editor.setText("ordinary input");
   assert.equal(f.host.isBashMode, false);
   const thinkingBorder = editor.borderColor;
   const lines = editor.render(100);
   assert.equal(editor.borderColor, thinkingBorder);
-  assert.equal(lines.at(-2), themeModule.theme.getThinkingBorderColor("high")("─".repeat(100)));
-  assert.notEqual(lines.at(-2), bashBorder("─".repeat(100)));
+  assert.equal(lines.at(-1), themeModule.theme.getThinkingBorderColor("high")("─".repeat(100)));
+  assert.notEqual(lines.at(-1), bashBorder("─".repeat(100)));
 });

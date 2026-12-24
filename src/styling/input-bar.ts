@@ -61,14 +61,14 @@ class InputBar extends CustomEditor {
     // Pi copies its default padding after the factory returns. Reassert our
     // native inset here, yielding below four columns so wide graphemes fit.
     super.setPaddingX(width >= 4 ? 1 : 0);
-    return ["", ...super.render(width), ""];
+    return ["", "", ...super.render(width)];
   }
 
   handleMouse(event: Parameters<CustomEditor["handleMouse"]>[0]): ReturnType<CustomEditor["handleMouse"]> {
     // Outer whitespace is not an editor/completion row. Translate both text
     // clicks and autocomplete hit testing back into native editor coordinates.
-    if (event.y < 1 || event.y >= event.height - 1) return undefined;
-    return super.handleMouse({ ...event, y: event.y - 1, height: event.height - 2 });
+    if (event.y < 2 || event.y >= event.height) return undefined;
+    return super.handleMouse({ ...event, y: event.y - 2, height: event.height - 2 });
   }
 
   protected renderTopBorder(width: number, hiddenLineCount: number): string {
