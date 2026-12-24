@@ -1,27 +1,10 @@
-Launch an autonomous worker for a complex, multi-step task. Its description is the short visible goal; its returned ID identifies its conversation.
-
-Use direct tools when the target is already known. Delegate independent implementation, exploration or context-heavy research when parallel progress or a separate context outweighs coordination cost.
+Launch an autonomous worker for independent implementation, exploration or research when parallel work or a separate context helps. Use direct tools for known, routine tasks.
 
 ## Usage notes
-- Supply a short (3-5 word) description and a self-contained prompt. State the objective, relevant evidence, decisions, file ownership, authorization boundaries, acceptance criteria and completed checks.
-- Workers inherit the parent's system rules. instructions adds to those rules rather than replacing them. inherit_context separately includes the parent's conversation history.
-- Configure tools, disallowed_tools, extensions, exclude_extensions, skills, instructions, model, thinking, session persistence, transcript output and memory directly at launch. Omitted model and thinking inherit the parent. These scopes are not an operating-system sandbox.
-- For independent parallel tasks, make multiple Agent calls in one message. Do not duplicate work already delegated.
-- In the TUI, workers always run in the background so the user can steer you. Continue useful independent work or end your turn and let completion notify you; do not poll or sleep. Outside the TUI, run_in_background: false can request inline output.
-- Never fabricate or predict a pending worker's results. Its summary describes intent, not verified outcome: inspect actual changes before reporting success. The result is not shown to the user; summarize it when appropriate.
-- Use get_subagent_result and steer_subagent with the returned worker ID. stop_subagent requests cancellation of running or queued work without waiting for settlement. Descriptions are labels, not handles.
-- resume continues the original conversation and launch configuration. It accepts prompt, optional description, run_in_background and max_turns only; start a new worker to change tools, rules or model. A running worker must be steered, not resumed.
-- Only the main agent launches and controls workers. Workers report further work or coordination needs to the main agent; they cannot delegate further.{{isolationGuideline}}
-
-## Writing the prompt
-
-Brief the agent like a smart colleague who just walked into the room — it hasn't seen this conversation, doesn't know what you've tried, doesn't understand why this task matters.
-- Explain what you're trying to accomplish and why.
-- Describe what you've already learned or ruled out.
-- Give enough context about the surrounding problem that the agent can make judgment calls rather than just following a narrow instruction.
-- If you need a short response, say so ("report in under 200 words").
-- Lookups: hand over the exact command. Investigations: hand over the question — prescribed steps become dead weight when the premise is wrong.
-
-Terse command-style prompts produce shallow, generic work.
-
-**Never delegate understanding.** Don't write "based on your findings, fix the bug" or "based on the research, implement it." Those phrases push synthesis onto the agent instead of doing it yourself. Write prompts that prove you understood: include file paths, line numbers, what specifically to change.
+- Give a short description and a self-contained prompt with the objective, evidence, decisions, file ownership, authorization boundaries, acceptance criteria and checks already run.
+- Workers inherit system rules. Use instructions to supplement them. Set inherit_context to include conversation history. Model and thinking default to the parent's. Choose tools, extensions and skills at launch; these limits are not a sandbox.
+- Launch independent workers in one message. Give editors disjoint files. Do not duplicate delegated work.
+- In the TUI, launches and resumes always run in the background. Continue other work or end your turn; completion notifies you. Do not poll or sleep. Outside the TUI, run_in_background: false requests inline output.
+- Only the main agent controls workers. Use the returned ID, not the description: steer_subagent redirects running work, stop_subagent requests cancellation, and get_subagent_result retrieves results.
+- Use resume only after execution ends. It keeps the conversation and configuration. Supply prompt and optionally description, run_in_background and max_turns. Start a new worker to change configuration.
+- Inspect actual changes and verify results before reporting success. Summarize findings for the user; worker output is not shown directly.{{isolationGuideline}}
