@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import registerPromptGuidance from "./session/prompt-guidance.js";
+import { registerProviderTrace } from "./session/provider-trace.js";
 import { registerStallWatch } from "./session/stall-watch.js";
 import registerInterface from "./styling/index.js";
 import registerWorkers from "./workers/index.js";
@@ -10,4 +11,5 @@ export default function registerDankhole(pi: ExtensionAPI): void {
   registerWorkers(pi, monitor);
   registerInterface(pi);
   registerPromptGuidance(pi);
+  registerProviderTrace(pi);
 }

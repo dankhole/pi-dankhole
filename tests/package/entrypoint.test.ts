@@ -1,9 +1,10 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DefaultResourceLoader, type Extension, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { registerProviderTrace } from "../../src/session/provider-trace.js";
 import { runInChildSessionContext } from "../../src/workers/child-context.js";
 import { ctx } from "../workers/helpers/boot-extension.js";
 
@@ -43,10 +44,10 @@ afterEach(async () => {
   await rm(scratch, { recursive: true, force: true, maxRetries: 10 });
 });
 
-async function loadPackage() {
+async function loadPackage(traceOnly = false) {
   const loader = new DefaultResourceLoader({
     cwd: scratch, agentDir: scratch, settingsManager: SettingsManager.inMemory({}),
-    additionalExtensionPaths: [packageRoot],
+    ...(traceOnly ? { extensionFactories: [registerProviderTrace] } : { additionalExtensionPaths: [packageRoot] }),
     noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
   });
   await loader.reload();
@@ -62,7 +63,8 @@ describe("single package composition", () => {
     const extension = await loadPackage();
     expect(extension.resolvedPath).toBe(join(packageRoot, "src/index.ts"));
     expect([...extension.tools.keys()].sort()).toEqual(["Agent", "ask_user", "get_subagent_result", "resolve_question", "steer_subagent", "stop_subagent"]);
-    expect([...extension.commands.keys()].sort()).toEqual(["agents", "dankhole", "latest-input", "q", "questions"]);
+    expect([...extension.commands.keys()].sort()).toEqual(["agents", "dankhole", "latest-input", "provider-trace", "q", "questions"]);
+    expect(extension.handlers.has("provider_stream_event")).toBe(false);
     expect(extension.toolRenderers).toHaveLength(1);
     expect(extension.handlers.get("context_with_system")).toHaveLength(1);
     expect(extension.handlers.get("message_update")).toHaveLength(1);
@@ -77,6 +79,88 @@ describe("single package composition", () => {
     const schema = extension.tools.get("Agent")!.definition.parameters;
     expect(schema.properties).not.toHaveProperty("subagent_type");
     expect(schema.properties).not.toHaveProperty("allow_nested");
+  });
+
+  it("records only sanitized Codex metadata, compares successes, and turns off on session boundaries", async () => {
+    const extension = await loadPackage(true);
+    const context = ctx();
+    const command = extension.commands.get("provider-trace")!;
+    const path = join(scratch, "diagnostics", "codex-provider.jsonl");
+    const send = async (type: string, fields: Record<string, unknown> = {}) => {
+      for (const handler of extension.handlers.get(type) ?? []) await handler({ type, ...fields }, context);
+    };
+    const api = "openai-codex-responses";
+    const stream = (data: unknown) => send("provider_stream_event", { api, model: "gpt-6.3-astra", provider: "openai-codex", data });
+    const message = (fields: object) => send("message_end", { message: {
+      role: "assistant", api, provider: "openai-codex", model: "gpt-6.3-astra", content: [], ...fields,
+    } });
+    const payload = {
+      model: "gpt-6.3-astra", stream: true, store: false, prompt_cache_key: "PRIVATE_SESSION",
+      input: [{ role: "user", content: [{ type: "input_text", text: "PRIVATE_PROMPT" }, { type: "input_image", image_url: "PRIVATE_IMAGE" }] },
+        { type: "function_call", name: "PRIVATE_TOOL", arguments: "PRIVATE_ARGUMENTS" }],
+      tools: [{ name: "PRIVATE_TOOL", description: "PRIVATE_SCHEMA" }], reasoning: { effort: "medium" },
+    };
+    const zero = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
+
+    await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
+    await command.handler("on", context);
+    await command.handler("on", context);
+    expect(extension.handlers.get("provider_stream_event")).toHaveLength(1);
+    await send("before_provider_request", { payload });
+    await send("after_provider_response", { status: 429, headers: { "x-request-id": "req_retry", "set-cookie": "PRIVATE_COOKIE" } });
+    await send("after_provider_response", { status: 200, headers: { "x-request-id": "req_valid" } });
+    await stream({ type: "response.created", response: { id: "resp_created" } });
+    await stream({ type: "response.output_text.delta", delta: "PRIVATE_OUTPUT" });
+    await stream({ type: "response.failed", response: { error: { code: "blocked_example", type: "invalid_request_error", message: "PRIVATE_ERROR" } } });
+    await message({ stopReason: "error", errorMessage: "Request blocked: PRIVATE_NORMALIZED_ERROR", usage: zero });
+
+    await send("before_provider_request", { payload });
+    await stream({ type: "error", code: "previous_response_not_found", message: "PRIVATE_RETRY" });
+    await stream({ type: "response.completed", response: { id: "resp_success" } });
+    await message({ stopReason: "stop", usage: { ...zero, input: 100, output: 10 } });
+    const log = await readFile(path, "utf8");
+    expect(log).not.toContain("PRIVATE_");
+    const rows = log.trim().split("\n").map(line => JSON.parse(line));
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({
+      sequence: 1, result: "error", responseId: "resp_created", httpCount: 2, firstHttpStatus: 429, lastHttpStatus: 200,
+      httpRequestId: "req_valid", transport: "http", streamTerminal: "response.failed", inputTokens: 0, blocked: true,
+      streamError: { code: "blocked_example", type: "invalid_request_error" },
+      request: { jsonBytes: Buffer.byteLength(JSON.stringify(payload)), roles: { user: 1 }, toolDefinitions: 1, toolCalls: 1, imageCount: 1, reasoningEffort: "medium" },
+    });
+    expect(rows[1]).toMatchObject({ capture: rows[0].capture, sequence: 2, result: "stop", blocked: false,
+      responseId: "resp_success", transport: "likely-websocket", inputTokens: 100, outputTokens: 10,
+      streamTerminal: "response.completed", streamError: { code: "previous_response_not_found" },
+    });
+    await send("session_start", { reason: "reload" });
+    expect(extension.handlers.has("provider_stream_event")).toBe(false);
+    await message({ stopReason: "error", usage: zero });
+    expect(await readFile(path, "utf8")).toBe(log);
+  });
+
+  it("rotates the local provider trace and removes capture hooks on storage failure", async () => {
+    const extension = await loadPackage(true);
+    const context = ctx();
+    const command = extension.commands.get("provider-trace")!;
+    const path = join(scratch, "diagnostics", "codex-provider.jsonl");
+    await command.handler("on", context);
+    await writeFile(path, "x".repeat(512 * 1024));
+    const end = async () => {
+      const handler = extension.handlers.get("message_end")!.at(-1)!;
+      await handler({ type: "message_end", message: {
+        role: "assistant", api: "openai-codex-responses", model: "gpt-6.2-sol", stopReason: "error",
+        responseId: "invalid_id", errorMessage: "Request blocked", usage: { input: 0, output: 0 },
+      } }, context);
+    };
+    await end();
+    expect(await readFile(`${path}.previous`, "utf8")).toHaveLength(512 * 1024);
+    const row = JSON.parse(await readFile(path, "utf8"));
+    expect(row).toMatchObject({ sequence: 1, blocked: true, transport: "unknown" });
+    expect(row).not.toHaveProperty("responseId");
+    await rm(join(scratch, "diagnostics"), { recursive: true });
+    await end();
+    expect(extension.handlers.has("provider_stream_event")).toBe(false);
+    expect(context.ui.notify).toHaveBeenLastCalledWith(expect.stringContaining("could not write"), "warning");
   });
 
   it("keeps worker controls out of child activations without taking the root registry", async () => {
