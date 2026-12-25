@@ -1,5 +1,6 @@
 import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import { type Component, Container, type DefaultTextStyle, Markdown, type MarkdownTheme, MouseRegion, Spacer, Text, visibleWidth } from "@earendil-works/pi-tui";
+import type { CodeBlockCopies } from "./code-block-copy.ts";
 import { assistantBackground, type ConversationTone, conversationProse, userBackground } from "./palette.ts";
 import { isTranscriptRendererSupported, registerTranscriptRenderer, resetNativeTranscriptLayout } from "./transcript-measurement.ts";
 
@@ -113,6 +114,8 @@ export interface AssistantPanelOptions {
   theme: () => Theme;
   requestRender: () => void;
   warn: (message: string) => void;
+  conversationPanels?: boolean;
+  copies?: CodeBlockCopies;
 }
 
 /** Reversible, instance-local display adapter. Does not change message text or
@@ -121,17 +124,21 @@ export interface AssistantPanelOptions {
  * Hook the document, not chat.render: grouping owns a projection of chat children.
  */
 export function installAssistantPanels(tui: unknown, options: AssistantPanelOptions): () => void {
-  const document = (tui as { children?: unknown[] } | undefined)?.children?.[0];
+  const host = tui as { children?: unknown[]; mode?: string } | undefined;
+  const conversationPanels = options.conversationPanels !== false;
+  const copies = host?.mode === "fullscreen" ? options.copies : undefined;
+  if (!conversationPanels && !copies) return () => {};
+  const document = host?.children?.[0];
   const valid = () => isTree(document) && document.children.length === 3 && document.children.every(isTree);
   if (!valid() || !isTree(document)) {
-    options.warn("Compact tools: conversation panels unavailable for this Pi transcript layout; keeping native messages.");
+    options.warn(`Compact tools: ${conversationPanels ? "conversation panels" : "code block controls"} unavailable for this Pi transcript layout; keeping native messages.`);
     return () => {};
   }
   const original = document.render;
   const preservesCoordinates = isTranscriptRendererSupported(document);
   let unregisterRenderer: (() => void) | undefined;
   const descriptor = Object.getOwnPropertyDescriptor(document, "render");
-  const patches = new Map<Component, { descriptor?: PropertyDescriptor; render: Component["render"]; restoreStyles: () => void; restoreInvalidate: () => void }>();
+  const patches = new Map<Component, { descriptor?: PropertyDescriptor; render: Component["render"]; restoreStyles: () => void; restoreInvalidate: () => void; unbindCopy?: () => void }>();
   type OwnedSpacer = { container: Container; children: Component[]; anchor: Component; spacer: Spacer };
   const bottoms = new Map<Assistant, OwnedSpacer>();
   const gaps = new Map<Assistant, OwnedSpacer>();
@@ -167,13 +174,14 @@ export function installAssistantPanels(tui: unknown, options: AssistantPanelOpti
       else delete (component as Partial<Component>).render;
     }
     patch.restoreInvalidate();
+    patch.unbindCopy?.();
     patch.restoreStyles();
     patches.delete(component);
   };
   const dispose = () => {
     if (disposed) return;
     disposed = true;
-    if (document.render === render) {
+    if (document.render === renderDocument) {
       if (descriptor) Object.defineProperty(document, "render", descriptor);
       else delete (document as Partial<Tree>).render;
     }
@@ -187,11 +195,14 @@ export function installAssistantPanels(tui: unknown, options: AssistantPanelOpti
     const current = new Set<Component>();
     const liveBottoms = new Set<Assistant>();
     const liveGaps = new Set<Assistant>();
-    for (const child of (document.children[2] as Tree).children) {
+    const chat = document.children[2] as Tree;
+    const copyInChat = copies && preservesCoordinates && isTranscriptRendererSupported(chat) ? copies : undefined;
+    for (const child of chat.children) {
+      if (!conversationPanels && child.constructor.name !== "AssistantMessageComponent") continue;
       const user = userMarkdown(child);
       const components = user ? [user] : prose(child);
       if (!components || child.constructor.name === "UserMessageComponent" && !user) { warn(); continue; }
-      if (!user && components.length) {
+      if (conversationPanels && !user && components.length) {
         const assistant = child as Assistant;
         const container = assistant.contentContainer;
         const last = components.filter((component): component is Markdown => component instanceof Markdown).at(-1)!;
@@ -229,13 +240,28 @@ export function installAssistantPanels(tui: unknown, options: AssistantPanelOpti
         }
       }
       for (const component of components) {
+        if (!conversationPanels && !(component instanceof Markdown)) continue;
         current.add(component);
         if (patches.has(component)) continue;
         const original = component.render;
         const descriptor = Object.getOwnPropertyDescriptor(component, "render");
         let restoreStyles = () => {};
-        try { if (component instanceof Markdown) restoreStyles = patchStyles(component, !!user, options); }
-        catch { warn(); continue; }
+        let copy: ReturnType<CodeBlockCopies["bind"]>;
+        let renderedMessage: Assistant["lastMessage"];
+        const assistant = child as Assistant;
+        try {
+          if (component instanceof Markdown) {
+            if (conversationPanels) restoreStyles = patchStyles(component, !!user, options);
+            if (copyInChat && !user && original === Markdown.prototype.render && isTranscriptRendererSupported(assistant)
+              && assistant.contentContainer.render === Container.prototype.render) {
+              copy = copyInChat.bind(component, () => !disposed && host?.mode === "fullscreen"
+                && document.render === renderDocument && document.children[2] === chat
+                && component.render === render && renderedMessage === assistant.lastMessage && chat.children.includes(assistant)
+                && assistant.contentContainer.children.includes(component));
+              if (copy && !conversationPanels) component.invalidate();
+            }
+          }
+        } catch { copy?.dispose(); restoreStyles(); warn(); continue; }
         const invalidateDescriptor = Object.getOwnPropertyDescriptor(component, "invalidate");
         const originalInvalidate = component.invalidate;
         // One current layout per component. Keep a value snapshot as native or
@@ -252,10 +278,11 @@ export function installAssistantPanels(tui: unknown, options: AssistantPanelOpti
           else delete (component as Partial<Component>).invalidate;
         };
         const render = (width: number) => {
-          const lines = original.call(component, width);
+          const lines = copy ? copy.render(width, original) : original.call(component, width);
+          if (copy) renderedMessage = assistant.lastMessage;
           // Spacer height probes use width zero during reconciliation. They do
           // not paint and must not evict the current visible-width layout.
-          if (disposed || user || width <= 0) return lines;
+          if (disposed || !conversationPanels || user || width <= 0) return lines;
           try {
             const theme = options.theme();
             const background = assistantBackground(theme);
@@ -275,8 +302,8 @@ export function installAssistantPanels(tui: unknown, options: AssistantPanelOpti
         try {
           Object.defineProperty(component, "invalidate", { configurable: true, writable: true, value: invalidate });
           Object.defineProperty(component, "render", { configurable: true, writable: true, value: render });
-        } catch { restoreInvalidate(); restoreStyles(); warn(); continue; }
-        patches.set(component, { descriptor, render, restoreStyles, restoreInvalidate });
+        } catch { restoreInvalidate(); copy?.dispose(); restoreStyles(); warn(); continue; }
+        patches.set(component, { descriptor, render, restoreStyles, restoreInvalidate, unbindCopy: copy?.dispose });
       }
     }
     // Streaming/invalidation rebuild Markdown instances. Restore and release old
@@ -290,16 +317,16 @@ export function installAssistantPanels(tui: unknown, options: AssistantPanelOpti
     try { sync(); return true; }
     catch { warn(); dispose(); return false; }
   };
-  function render(width: number): readonly string[] {
+  function renderDocument(width: number): readonly string[] {
     prepare();
     return original.call(document, width);
   }
   try {
-    Object.defineProperty(document, "render", { configurable: true, writable: true, value: render });
+    Object.defineProperty(document, "render", { configurable: true, writable: true, value: renderDocument });
     sync();
-    // This wrapper reconciles native children, then returns original rows unchanged.
+    // This wrapper reconciles native children, then returns their rows in native order.
     // Never certify a foreign renderer merely because it refreshes native hit geometry.
-    if (preservesCoordinates && document.render === render) unregisterRenderer = registerTranscriptRenderer(document, render, () => {
+    if (preservesCoordinates && document.render === renderDocument) unregisterRenderer = registerTranscriptRenderer(document, renderDocument, () => {
       // Suffix measurement may skip document painting, never reconciliation.
       // Only the exact native concatenator proves these freshly patched children
       // are the returned document rows; other preserving wrappers stay full-pass.
@@ -311,8 +338,8 @@ export function installAssistantPanels(tui: unknown, options: AssistantPanelOpti
   return dispose;
 }
 
-export function registerAssistantPanels(pi: ExtensionAPI, enabled: boolean): void {
-  if (!enabled) return;
+export function registerAssistantPanels(pi: ExtensionAPI, enabled: boolean, copies?: CodeBlockCopies): void {
+  if (!enabled && !copies) return;
   let cleanup: (() => void) | undefined;
   pi.on("session_start", (_event, ctx) => {
     cleanup?.();
@@ -321,6 +348,8 @@ export function registerAssistantPanels(pi: ExtensionAPI, enabled: boolean): voi
     ctx.ui.setWidget("compact-tools-assistant-panels", tui => {
       cleanup?.();
       const dispose = installAssistantPanels(tui, {
+        conversationPanels: enabled,
+        copies,
         theme: () => ctx.ui.theme,
         requestRender: () => tui.requestRender(),
         warn: message => ctx.ui.notify(message, "warning"),

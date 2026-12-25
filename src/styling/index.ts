@@ -177,8 +177,8 @@ export default function registerInterface(pi: ExtensionAPI) {
     showCodexUsage: settings.showCodexUsage,
   });
   registerQuestions(pi, settings.questionUI);
-  registerTextPanels(pi, settings.textBlockPanels);
-  registerAssistantPanels(pi, settings.assistantPanels);
+  const copies = registerTextPanels(pi, settings.textBlockPanels);
+  registerAssistantPanels(pi, settings.assistantPanels, copies);
   registerThinkingCollapse(pi, settings.collapseThinking);
   registerKeepAwake(pi, settings.keepAwake);
   pi.registerToolRenderer((tool, next): ToolRenderers | undefined => {

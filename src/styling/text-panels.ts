@@ -1,5 +1,6 @@
-import { type ExtensionAPI, highlightCode, type MarkdownTransformContext, type Theme } from "@earendil-works/pi-coding-agent";
-import { backgroundAnsi, mixColors, stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { copyToClipboard, type ExtensionAPI, type ExtensionUIContext, highlightCode, type MarkdownTransformContext, type Theme, type ThemeColor } from "@earendil-works/pi-coding-agent";
+import { backgroundAnsi, foregroundAnsi, mixColors, parseColor, stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { COPY_LABEL, CodeBlockCopies } from "./code-block-copy.ts";
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
@@ -86,13 +87,42 @@ function hardWrap(source: string, highlighted: string, width: number): string[] 
   return rows;
 }
 
-function panel(body: string[], width: number, theme: Theme, language: string, background: ReturnType<typeof mixColors>): string {
+const codePalette = {
+  dark: { body: parseColor("#242424"), header: parseColor("#303030"), label: parseColor("#b8b8b8"), button: parseColor("#e3e9f0") },
+  light: { body: parseColor("#eeeef0"), header: parseColor("#e0e1e4"), label: parseColor("#51555d"), button: parseColor("#283748") },
+};
+const syntaxTones: readonly ThemeColor[] = ["syntaxKeyword", "syntaxString", "syntaxNumber", "syntaxComment", "syntaxFunction", "syntaxType", "syntaxVariable", "syntaxOperator", "syntaxPunctuation"];
+
+function panelHighlighter(theme: Theme) {
+  let subdued: Map<string, string> | undefined;
+  return (source: string[], language: string): string[] => {
+    const highlighted = highlightCode(source.join("\n"), language);
+    // Pi's unsupported-language fallback tints whole lines with mdCodeBlock.
+    // It isn't syntax highlighting; give literal text the normal foreground.
+    if (highlighted.length === source.length && highlighted.every((line, i) => line === theme.fg("mdCodeBlock", source[i]))) return source;
+    if (language === "diff" || language === "patch") return highlighted;
+    if (!subdued) {
+      const mode = theme.getColorMode();
+      const colors = theme.colors;
+      subdued = new Map();
+      for (const tone of syntaxTones) {
+        const ansi = foregroundAnsi(colors[tone], mode);
+        if (ansi !== theme.getFgAnsi("text")) subdued.set(ansi, foregroundAnsi(mixColors(colors.text, colors[tone], 0.68, "srgb"), mode));
+      }
+    }
+    const replacements = subdued;
+    return highlighted.map(line => line.replace(/\x1b\[(?:38;[\d;]+|[39][0-7])m/g, ansi => replacements.get(ansi) ?? ansi));
+  };
+}
+
+function panel(body: string[], width: number, theme: Theme, language: string, highlight: ReturnType<typeof panelHighlighter>, copies?: CodeBlockCopies): string {
   const padding = width >= 4 ? 1 : 0;
   const available = Math.max(1, width - padding * 2);
-  const bg = backgroundAnsi(background, theme.getColorMode());
+  const palette = codePalette[theme.appearance];
   const fg = theme.getFgAnsi("text");
   const rows: string[] = [];
-  const add = (text: string) => {
+  const add = (text: string, background = palette.body) => {
+    const bg = backgroundAnsi(background, theme.getColorMode());
     // A two-cell grapheme cannot fit a one-cell terminal. Omit that glyph rather
     // than emitting an over-wide line; ordinary wrapping never truncates text.
     text = truncateToWidth(text, available, "");
@@ -108,8 +138,14 @@ function panel(body: string[], width: number, theme: Theme, language: string, ba
   // Unknown languages deliberately use Pi's literal fallback, never autodetect.
   const source = body.map(line => stripTerminalSequences(line).replace(/\t/g, "   "));
   const named = !!language && !isPlaintext(language);
-  const highlighted = named ? highlightCode(source.join("\n"), language) : source;
-  if (named) add(theme.fg("muted", truncateToWidth(language, available)));
+  const highlighted = named ? highlight(source, language) : source;
+  const tag = available >= COPY_LABEL.length ? copies?.tag(body) : undefined;
+  if (tag) {
+    const labelWidth = available - COPY_LABEL.length;
+    const label = named && labelWidth >= 2 ? truncateToWidth(language, labelWidth - 1) : "";
+    add(theme.style(label, { fg: palette.label }) + " ".repeat(labelWidth - visibleWidth(label))
+      + theme.style(tag + COPY_LABEL, { fg: palette.button, bold: true }), palette.header);
+  } else if (named) add(theme.style(truncateToWidth(language, available), { fg: palette.label }), palette.header);
   for (let i = 0; i < source.length; i++) {
     for (const row of hardWrap(source[i], highlighted[i] ?? source[i], available)) add(row);
   }
@@ -158,12 +194,12 @@ function containerContent(line: string, containers: string[]): string | undefine
   return line;
 }
 
-function transform(markdown: string, context: MarkdownTransformContext, theme: Theme): string {
+function transform(markdown: string, context: MarkdownTransformContext, theme: Theme, copies: CodeBlockCopies): string {
   // Thinking keeps Pi's native styling. Only interactive assistant/user Markdown
   // reaches this callback; no messages or provider/model context are modified.
   if (context.messageType === "assistant-thinking" || !markdown.includes("```") && !markdown.includes("~~~")) return markdown;
   const lines = markdown.split("\n");
-  let background: ReturnType<typeof mixColors> | undefined;
+  const highlight = panelHighlighter(theme);
   const output: string[] = [];
   let htmlEnd: RegExp | "blank" | undefined;
   for (let i = 0; i < lines.length; i++) {
@@ -223,25 +259,24 @@ function transform(markdown: string, context: MarkdownTransformContext, theme: T
       const last = body.at(-1);
       const partialClosing = new RegExp(`^ {0,3}${marker[0]}{1,${marker.length - 1}}[ \\t]*$`);
       if (context.isStreaming && end === lines.length && last && partialClosing.test(last)) body.pop();
-      background ??= mixColors(theme.colors.userMessageBg, theme.colors.text, 0.08);
-      output.push("", panel(body, context.availableWidth, theme, language, background), "");
+      const canCopy = context.messageType === "assistant" && !context.isStreaming && end < lines.length;
+      output.push("", panel(body, context.availableWidth, theme, language, highlight, canCopy ? copies : undefined), "");
     }
     i = end;
   }
   return output.join("\n");
 }
 
-/** Display-only panels via Pi's supported Markdown transformer, scoped to its runtime. */
-export function registerTextPanels(pi: ExtensionAPI, enabled: boolean): void {
+/** Runtime-local Markdown panels and their optional fullscreen copy controls. */
+export function registerTextPanels(pi: ExtensionAPI, enabled: boolean, write = copyToClipboard): CodeBlockCopies | undefined {
   if (!enabled) return;
-  let getTheme: (() => Theme) | undefined;
-  pi.on("session_start", (_event, ctx) => {
-    // Read the current theme on each render, rather than capturing stale colors.
-    getTheme = ctx.mode === "tui" ? () => ctx.ui.theme : undefined;
-  });
-  pi.on("session_shutdown", () => { getTheme = undefined; });
+  let ui: ExtensionUIContext | undefined;
+  const copies = new CodeBlockCopies(write, () => ui);
+  pi.on("session_start", (_event, ctx) => { ui = ctx.mode === "tui" ? ctx.ui : undefined; });
+  pi.on("session_shutdown", () => { ui = undefined; });
   pi.registerMarkdownTransformer((markdown, context) => {
-    const theme = getTheme?.();
-    return theme ? transform(markdown, context, theme) : markdown;
+    // Read the current theme on each render, rather than capturing stale colors.
+    return ui ? transform(markdown, context, ui.theme, copies) : markdown;
   });
+  return copies;
 }

@@ -14,10 +14,14 @@ const jiti = createJiti(import.meta.url, { alias: {
   "@earendil-works/pi-tui": requirePi.resolve("@earendil-works/pi-tui"),
 } });
 const { registerTextPanels } = await jiti.import(resolve(dirname(fileURLToPath(import.meta.url)), "../../src/styling/text-panels.ts"));
-const { installAssistantPanels } = await jiti.import(resolve(dirname(fileURLToPath(import.meta.url)), "../../src/styling/assistant-panels.ts"));
-const { Container, Markdown, mixColors, visibleWidth } = await import(pathToFileURL(requirePi.resolve("@earendil-works/pi-tui")).href);
+const fromSource = path => jiti.import(resolve(dirname(fileURLToPath(import.meta.url)), "../../src", path));
+const { installAssistantPanels, registerAssistantPanels } = await fromSource("styling/assistant-panels.ts");
+const { installGrouping } = await fromSource("styling/grouping.ts");
+const { defaults } = await fromSource("settings/interface.ts");
+const { Container, Markdown, Text, TuiAltScreen, TuiMainScreen, colorToRgb, indexedColor, parseColor, visibleWidth } = await import(pathToFileURL(requirePi.resolve("@earendil-works/pi-tui")).href);
 const { AssistantMessageComponent } = await fromPi("dist/modes/interactive/components/assistant-message.js");
 const { UserMessageComponent } = await fromPi("dist/modes/interactive/components/user-message.js");
+const { createChatViewport } = await fromPi("dist/modes/interactive/chat-viewport.js");
 const { ExtensionRunner } = await fromPi("dist/core/extensions/runner.js");
 const { loadExtensionFromFactory, createExtensionRuntime } = await fromPi("dist/core/extensions/loader.js");
 const { createEventBus } = await fromPi("dist/core/event-bus.js");
@@ -85,14 +89,14 @@ function conversationSurface(assistant, enabled) {
 function fixture(enabled = true, mode = "tui") {
   const handlers = new Map();
   let transformer;
-  registerTextPanels({ on(name, handler) { handlers.set(name, handler); }, registerMarkdownTransformer(value) { transformer = value; } }, enabled);
+  const copies = registerTextPanels({ on(name, handler) { handlers.set(name, handler); }, registerMarkdownTransformer(value) { transformer = value; } }, enabled);
   const ctx = { mode, ui: { get theme() { return themes.theme; } } };
   handlers.get("session_start")?.({}, ctx);
   const transform = (text, extra = {}) => transformer?.(text, { messageType: "assistant", isStreaming: false, availableWidth: 98, ...extra }) ?? text;
   const markdown = (text, extra = {}, padding = 0) => new Markdown(text, padding, 0, themes.getMarkdownTheme(), undefined, {
     transform: (text, availableWidth) => transform(text, { ...extra, availableWidth }),
   });
-  return { handlers, transformer, ctx, transform, markdown };
+  return { handlers, transformer, ctx, transform, markdown, copies };
 }
 
 test("printable ASCII panels skip segmentation while Unicode stays grapheme-aware and source controls are sanitized", () => {
@@ -172,7 +176,7 @@ test("ANSI styling cannot become a Markdown link opener and preserves literal pa
   for (const appearance of ["light", "dark"]) {
     themes.initTheme(appearance, false);
     const f = fixture();
-    const background = themes.theme.style("probe", { bg: mixColors(themes.theme.colors.userMessageBg, themes.theme.colors.text, 0.08) }).match(/\x1b\[48;[25];[\d;]+m/)?.[0];
+    const background = themes.theme.style("probe", { bg: parseColor(appearance === "dark" ? "#242424" : "#eeeef0") }).match(/\x1b\[48;[25];[\d;]+m/)?.[0];
     assert.ok(background);
     const components = [f.markdown(text),
       new AssistantMessageComponent({ role: "assistant", content: [{ type: "text", text }], stopReason: "stop" }, false, themes.getMarkdownTheme(), "Thinking...", 0, [f.transformer]),
@@ -278,7 +282,7 @@ for (const [kind, nested] of [["quote", "> ```js\n> nested"], ["list", "- ```js\
   });
 }
 
-test("assistant JSON and code retain Pi syntax foregrounds over a solid panel in both themes", () => {
+test("assistant JSON and code keep distinct, quieter syntax accents over a solid panel", () => {
   const f = fixture();
   const cases = [
     ["json", '{"name": "tree", "count": 42, "ok": true, "nil": null}'],
@@ -301,17 +305,49 @@ test("assistant JSON and code retain Pi syntax foregrounds over a solid panel in
             assertSolidBackground(row, 100);
             const expected = styledCharacters(themes.highlightCode(body, language)[0]);
             const actual = styledCharacters(row).slice(1, 1 + [...body].length);
-            const highlighted = expected.filter(cell => cell.fg !== undefined);
-            assert.ok(new Set(highlighted.map(cell => cell.fg)).size >= 2, "fixture exercises distinct syntax colors");
-            for (let i = 0; i < expected.length; i++) {
-              assert.equal(actual[i]?.character, expected[i].character);
-              if (expected[i].fg !== undefined) assert.equal(actual[i]?.fg, expected[i].fg, `${appearance}/${language}/${conversationPanels}/${i}`);
-            }
+            assert.equal(actual.map(cell => cell.character).join(""), body);
+            assert.ok(new Set(actual.map(cell => cell.fg)).size >= 2, "syntax accents remain distinguishable");
+            assert.ok(actual.some((cell, i) => expected[i]?.fg && cell.fg !== expected[i].fg), "syntax colors are softened");
             const label = rendered.find(line => stripVTControlCharacters(line).trim().toLowerCase() === language);
             assert.ok(label, "named non-plaintext blocks have a language-only label");
             assertSolidBackground(label, 100);
+            assert.notEqual(styledCharacters(label)[0].bg, styledCharacters(row)[0].bg, "header and code use separate surfaces");
             assert.doesNotMatch(rendered.map(stripVTControlCharacters).join("\n"), /```|title=ignored/);
           } finally { surface.dispose(); }
+        }
+      }
+    }
+  } finally { themes.initTheme("dark", false); }
+});
+
+function rgbFromSgr(value) {
+  const [mode, first, g, b] = value.split(";").map(Number);
+  return mode === 5 ? colorToRgb(indexedColor(first)) : { r: first, g, b };
+}
+
+function luminance({ r, g, b }) {
+  const linear = n => n / 255 <= 0.04045 ? n / 255 / 12.92 : ((n / 255 + 0.055) / 1.055) ** 2.4;
+  return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+}
+
+test("unsupported code uses neutral text and code palette text is readable in both color modes", () => {
+  const f = fixture();
+  const raw = "Set-Location project";
+  try {
+    for (const appearance of ["dark", "light"]) {
+      for (const mode of ["truecolor", "256color"]) {
+        const theme = themes.loadThemeFromPath(join(root, `dist/modes/interactive/theme/${appearance}.json`), mode);
+        themes.setThemeInstance(theme);
+        const rows = f.markdown(`\`\`\`not-a-real-language\n${raw}\n\`\`\`\n\n\`\`\`js\nconst project = \"demo\"; // example\n\`\`\``).render(60);
+        const body = rows.find(row => stripVTControlCharacters(row).includes(raw));
+        assert.ok(body);
+        const text = theme.getFgAnsi("text").match(/\x1b\[38;([\d;]+)m/)[1];
+        const bodyColors = [...new Set(styledCharacters(body).filter(cell => cell.character.trim()).map(cell => cell.fg))];
+        assert.deepEqual(bodyColors, [text], `${appearance}/${mode}: no whole-line fallback tint`);
+        for (const row of rows) for (const cell of styledCharacters(row)) {
+          if (!cell.character.trim()) continue;
+          const [a, b] = [cell.fg, cell.bg].map(color => luminance(rgbFromSgr(color))).sort((x, y) => y - x);
+          assert.ok((a + 0.05) / (b + 0.05) >= 4.5, `${appearance}/${mode}: ${JSON.stringify(cell)}`);
         }
       }
     }
@@ -644,6 +680,7 @@ test("registration is runtime-local, mode guarded, disabled cleanly and released
   const disabled = fixture(false);
   assert.equal(disabled.handlers.size, 0);
   assert.equal(disabled.transformer, undefined);
+  assert.equal(disabled.copies, undefined);
   const sources = [source, '```json\n{"count": 42}\n```', "```unknown\nraw\n```", "```\nunlabeled\n```"];
   for (const text of sources) {
     assert.equal(disabled.transform(text), text);
@@ -670,4 +707,189 @@ test("registration is runtime-local, mode guarded, disabled cleanly and released
   assert.doesNotMatch(plain(component, 80).join("\n"), /```/);
   await loaded.handlers.get("session_shutdown")[0]({}, f.ctx);
   assert.equal(transformers[0](source, { messageType: "assistant", isStreaming: false, availableWidth: 80 }), source);
+});
+
+async function copyFixture({ fullscreen = true, reject = false, conversationPanels = false, rows = 15 } = {}) {
+  const writes = [];
+  const notices = [];
+  const loaded = await loadExtensionFromFactory(pi => {
+    const copies = registerTextPanels(pi, true, async text => {
+      writes.push(text);
+      if (reject) throw new Error("clipboard unavailable");
+    });
+    registerAssistantPanels(pi, conversationPanels, copies);
+  }, process.cwd(), createEventBus(), createExtensionRuntime());
+  const transformers = ExtensionRunner.prototype.getMarkdownTransformers.call({ extensions: [loaded] });
+  const chat = new Container();
+  const document = new Container();
+  document.addChild(new Container());
+  document.addChild(new Container());
+  document.addChild(chat);
+  const terminal = { columns: 44, rows, write() {}, hideCursor() {}, showCursor() {} };
+  const tui = fullscreen ? new TuiAltScreen(terminal, false) : new TuiMainScreen(terminal, false);
+  tui.addChild(document);
+  const viewport = createChatViewport({ document, pendingMessages: new Container(), status: new Container(),
+    widgetsAbove: new Container(), editor: new Text("editor", 0, 0), footer: new Text("footer", 0, 0), scrollbar: "hidden" });
+  // Paint and feed SGR mouse sequences through the real renderer, without starting
+  // a process terminal or installing listeners. Paint only on explicit frame().
+  tui.requestRender = () => {};
+  if (fullscreen) {
+    tui.setLayoutRoot(viewport.root);
+    tui.stopped = false;
+    tui.altScreenActive = true;
+  }
+  const removeGrouping = installGrouping(tui, defaults(), {
+    theme: () => themes.theme, requestRender() {}, warn: message => assert.fail(message),
+  });
+  let widget;
+  const ctx = { mode: "tui", hasUI: true, ui: {
+    get theme() { return themes.theme; },
+    notify(message, level) { notices.push({ message, level }); },
+    setWidget(_name, factory) { widget = factory(tui); },
+  } };
+  for (const handler of loaded.handlers.get("session_start")) await handler({}, ctx);
+  const removeAdapter = () => widget.dispose();
+  const shutdown = async () => { for (const handler of loaded.handlers.get("session_shutdown")) await handler({}, ctx); };
+  function frame(width = terminal.columns) {
+    terminal.columns = width;
+    if (!fullscreen) return plain(document, width);
+    tui.renderNow();
+    const lines = tui.currentLayout.lines;
+    assert.ok(lines.every(line => !line.includes("\x1b]9999;pi-copy-")), "internal copy tags never reach the screen");
+    return lines.map(stripVTControlCharacters);
+  }
+  function mouse({ x, y }, button, suffix = "M") {
+    assert.equal(tui.handleViewportInput(`\x1b[<${button};${x + 1};${y + 1}${suffix}`).consume, true);
+  }
+  return {
+    notices, writes, shutdown, frame, mouse, transcript: viewport.transcript, removeAdapter,
+    click(cell, button = 0) { mouse(cell, button); mouse(cell, button, "m"); },
+    selection: () => tui.getActiveSelectionText(),
+    assistant(text, isStreaming = false) {
+      const message = { role: "assistant", content: [{ type: "text", text }], stopReason: "stop" };
+      const component = new AssistantMessageComponent(message, false, themes.getMarkdownTheme(), "Thinking...", 1, transformers);
+      if (isStreaming) component.updateContent(message, true);
+      chat.addChild(component);
+      return { component, message };
+    },
+    user(text) { chat.addChild(new UserMessageComponent(text, themes.getMarkdownTheme(), 1, transformers)); },
+    async dispose() { tui.stopped = true; removeAdapter(); removeGrouping(); await shutdown(); },
+  };
+}
+
+const copyLabel = "[Copy]";
+const copyCells = rows => rows.flatMap((row, y) => {
+  const index = row.indexOf(copyLabel);
+  return index < 0 ? [] : [{ x: visibleWidth(row.slice(0, index)), y }];
+});
+const settleCopy = () => new Promise(resolve => setImmediate(resolve));
+
+test("fullscreen Copy hits only its label and copies each literal block across scrolling and resize", async () => {
+  const f = await copyFixture();
+  const first = "\t**literal** [link](path) " + "a".repeat(70) + "  ";
+  const second = "  second\tblock   \r\n  another line  ";
+  const middle = Array.from({ length: 24 }, (_, i) => `Spacer paragraph ${i}.`).join("\r\n\r\n");
+  const { message } = f.assistant(`\`\`\`\r\n${first.replace("**literal**", "\x1b[31m**literal**\x1b[0m")}\r\n\`\`\`\r\n\r\n${middle}\r\n\r\n~~~plaintext\r\n${second}\r\n\r\n~~~`);
+  const original = structuredClone(message);
+  try {
+    f.frame();
+    f.transcript.scrollTo(0, { disableFollow: true });
+    const narrow = f.frame();
+    const [left] = copyCells(narrow);
+    assert.equal(copyCells(narrow).length, 1, "only the first control is in the viewport");
+    assert.ok(left.x + copyLabel.length >= 42, "the label sits at the right edge, allowing panel padding");
+    f.click({ ...left, x: left.x - 1 });
+    f.click(left, 1); // Middle click.
+    f.click(left, 4); // Shift-left click.
+    f.click(left, 8); // Alt-left click.
+    f.click(left, 16); // Ctrl-left click.
+    const bodyRow = narrow.findIndex(row => row.includes("**literal**"));
+    const bodyX = visibleWidth(narrow[bodyRow].split("**literal**")[0]);
+    f.mouse({ x: bodyX, y: bodyRow }, 0);
+    f.mouse({ x: bodyX + 10, y: bodyRow }, 32);
+    f.mouse({ x: bodyX + 10, y: bodyRow }, 0, "m");
+    assert.match(f.selection(), /\*\*literal\*\*/, "ordinary code text still uses native mouse selection");
+    await settleCopy();
+    assert.deepEqual(f.writes, [], "neither adjacent padding, modified clicks nor a selection copies the block");
+    assert.deepEqual(f.notices, []);
+
+    const wide = f.frame(58);
+    const [resized] = copyCells(wide);
+    assert.equal(copyCells(wide).length, 1);
+    assert.equal(resized.x - left.x, 14, "the hit box moves with the right-aligned label");
+    f.click(left);
+    f.click({ ...resized, x: resized.x + copyLabel.length });
+    await settleCopy();
+    assert.deepEqual(f.writes, [], "old coordinates and the cell after the closing bracket are not hits");
+    f.mouse(resized, 0);
+    await settleCopy();
+    assert.deepEqual(f.writes, [], "a press without a release does not copy");
+    f.mouse(resized, 0, "m");
+    await settleCopy();
+    assert.deepEqual(f.writes, [first], "wraps, padding and ANSI are not copied; tabs and trailing spaces are");
+    assert.equal(f.notices.length, 1);
+    assert.match(f.notices[0].message, /copied/i);
+
+    f.transcript.scrollToEnd();
+    const bottom = f.frame();
+    const [right] = copyCells(bottom);
+    assert.equal(copyCells(bottom).length, 1, "scrolling exposes only the second control");
+    f.click({ ...right, x: right.x + copyLabel.length - 1 });
+    await settleCopy();
+    assert.deepEqual(f.writes, [first, second.replaceAll("\r\n", "\n") + "\n"],
+      "the last bracket is clickable; CRLF is normalized and only source blank lines add a final LF");
+    assert.equal(f.notices.length, 2);
+    assert.match(f.notices[1].message, /copied/i);
+    assert.deepEqual(message, original);
+  } finally { await f.dispose(); }
+});
+
+test("Copy requires a final, nonempty, closed assistant fence and an active fullscreen adapter", async () => {
+  const closed = "```text\ncopyable\n```";
+  const ordinary = await copyFixture({ fullscreen: false });
+  try {
+    ordinary.assistant(closed);
+    assert.deepEqual(copyCells(ordinary.frame()), []);
+    assert.ok(ordinary.frame().some(row => row.includes("copyable")), "ordinary TUI still displays code");
+  } finally { await ordinary.dispose(); }
+
+  const f = await copyFixture({ conversationPanels: true, rows: 32 });
+  try {
+    f.user("```text\nuser block\n```");
+    f.assistant("```text\n```");
+    f.assistant("```text\nnot closed");
+    const { component, message } = f.assistant(closed, true);
+    const streaming = f.frame();
+    for (const body of ["user block", "not closed", "copyable"]) assert.ok(streaming.some(row => row.includes(body)), body);
+    assert.deepEqual(copyCells(streaming), [], "user, empty, unclosed and streaming blocks have no control");
+    component.updateContent(message, false);
+    assert.deepEqual(copyCells(f.frame(9)), [], "a button that does not fit is omitted, not wrapped");
+    const cells = copyCells(f.frame(44));
+    assert.equal(cells.length, 1, "the same component gains a control when streaming finishes");
+    f.removeAdapter();
+    assert.deepEqual(copyCells(f.frame()), [], "adapter disposal removes cached controls from existing components");
+    f.click(cells[0]);
+    await settleCopy();
+    assert.deepEqual(f.writes, []);
+    assert.deepEqual(f.notices, []);
+  } finally { await f.dispose(); }
+});
+
+test("clipboard rejection never reports success and session shutdown deactivates Copy", async () => {
+  const f = await copyFixture({ reject: true, conversationPanels: true });
+  try {
+    f.assistant("```ts\nconst sample = 1;\n```");
+    const cells = copyCells(f.frame());
+    assert.equal(cells.length, 1);
+    f.click(cells[0]);
+    await settleCopy();
+    assert.deepEqual(f.writes, ["const sample = 1;"]);
+    assert.ok(f.notices.some(({ level }) => level === "error" || level === "warning"), "clipboard failure is reported");
+    assert.ok(f.notices.every(({ level }) => level !== "info"), "no success confirmation after rejection");
+    await f.shutdown();
+    f.click(cells[0]);
+    await settleCopy();
+    assert.deepEqual(f.writes, ["const sample = 1;"], "a stale hit after shutdown cannot write again");
+    assert.deepEqual(copyCells(f.frame()), [], "session shutdown releases the adapter and cached control");
+  } finally { await f.dispose(); }
 });

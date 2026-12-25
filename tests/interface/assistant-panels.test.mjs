@@ -20,7 +20,7 @@ const { installPinnedPrompt } = await local("pinned-prompt.ts");
 const { freshTranscriptChildren, registerTranscriptRenderer } = await local("transcript-measurement.ts");
 const { registerTextPanels } = await local("text-panels.ts");
 const { assistantBackground, conversationProse, userBackground } = await local("palette.ts");
-const { Container, Markdown, MouseRegion, ScrollView, Spacer, Text, VStack, backgroundAnsi, colorToRgb, mixColors, parseColor, visibleWidth } = await import(pathToFileURL(requirePi.resolve("@earendil-works/pi-tui")).href);
+const { Container, Markdown, MouseRegion, ScrollView, Spacer, Text, VStack, backgroundAnsi, colorToRgb, parseColor, visibleWidth } = await import(pathToFileURL(requirePi.resolve("@earendil-works/pi-tui")).href);
 const { AssistantMessageComponent } = await fromPi("dist/modes/interactive/components/assistant-message.js");
 const { UserMessageComponent } = await fromPi("dist/modes/interactive/components/user-message.js");
 const { ToolExecutionComponent } = await fromPi("dist/modes/interactive/components/tool-execution.js");
@@ -559,7 +559,7 @@ test("plain-text panels and explicit inline/code backgrounds retain their own co
     const dispose = f.install();
     const rendered = f.render();
     assert.deepEqual(plain(rendered.slice(1, -1)), plain(native));
-    const panelBg = backgroundAnsi(mixColors(themes.theme.colors.userMessageBg, themes.theme.colors.text, 0.08), themes.theme.getColorMode());
+    const panelBg = backgroundAnsi(parseColor(themes.theme.appearance === "light" ? "#eeeef0" : "#242424"), themes.theme.getColorMode());
     for (const word of ["root", "child"]) {
       const line = rendered.find(line => line.includes(word));
       assert.ok(line.includes(panelBg));
