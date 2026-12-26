@@ -115,9 +115,21 @@ function panelHighlighter(theme: Theme) {
   };
 }
 
-function panel(body: string[], width: number, theme: Theme, language: string, highlight: ReturnType<typeof panelHighlighter>, copies?: CodeBlockCopies): string {
-  const padding = width >= 4 ? 1 : 0;
-  const available = Math.max(1, width - padding * 2);
+function panel(body: string[], maxWidth: number, theme: Theme, language: string, highlight: ReturnType<typeof panelHighlighter>, copies?: CodeBlockCopies): string {
+  const padding = maxWidth >= 4 ? 1 : 0;
+  const limit = Math.max(1, maxWidth - padding * 2);
+  // Measure the displayed source, not ANSI styling or raw tab characters.
+  const source = body.map(line => stripTerminalSequences(line).replace(/\t/g, "   "));
+  const named = !!language && !isPlaintext(language);
+  const tag = limit >= COPY_LABEL.length ? copies?.tag(body) : undefined;
+  const labelColumns = named ? visibleWidth(language) : 0;
+  const headerColumns = labelColumns + (tag ? COPY_LABEL.length + (named ? 1 : 0) : 0);
+  let available = Math.min(limit, Math.max(1, headerColumns));
+  for (const line of source) {
+    if (available === limit) break;
+    available = Math.min(limit, Math.max(available, visibleWidth(line)));
+  }
+  const width = available + padding * 2;
   const palette = codePalette[theme.appearance];
   const fg = theme.getFgAnsi("text");
   const rows: string[] = [];
@@ -134,12 +146,8 @@ function panel(body: string[], width: number, theme: Theme, language: string, hi
     const padded = " ".repeat(padding) + colored + " ".repeat(Math.max(0, width - padding - visibleWidth(text)));
     rows.push(literal(theme.style(padded, { fg: "text", bg: background })));
   };
-  // Sanitize source controls before highlighting, not the highlighter's ANSI.
   // Unknown languages deliberately use Pi's literal fallback, never autodetect.
-  const source = body.map(line => stripTerminalSequences(line).replace(/\t/g, "   "));
-  const named = !!language && !isPlaintext(language);
   const highlighted = named ? highlight(source, language) : source;
-  const tag = available >= COPY_LABEL.length ? copies?.tag(body) : undefined;
   if (tag) {
     const labelWidth = available - COPY_LABEL.length;
     const label = named && labelWidth >= 2 ? truncateToWidth(language, labelWidth - 1) : "";

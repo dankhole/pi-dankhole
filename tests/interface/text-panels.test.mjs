@@ -65,10 +65,19 @@ function styledCharacters(line) {
 
 function assertSolidBackground(line, width) {
   assert.equal(visibleWidth(line), width);
-  const backgrounds = new Set(styledCharacters(line).map(cell => cell.bg));
-  assert.equal(backgrounds.size, 1, "every content and padding character has the same background: "
-    + JSON.stringify({ text: stripVTControlCharacters(line), backgrounds: [...backgrounds] }));
-  assert.ok(!backgrounds.has(undefined), "background remains active after syntax/ANSI resets");
+  assertPanelBackground(line, width);
+}
+
+function assertPanelBackground(line, width, outside) {
+  const cells = styledCharacters(line);
+  const background = cells[0]?.bg;
+  assert.ok(background !== undefined && background !== outside, "panel background differs from its surroundings");
+  const end = cells.findIndex(cell => cell.bg !== background);
+  const panel = end === -1 ? cells : cells.slice(0, end);
+  assert.equal(visibleWidth(panel.map(cell => cell.character).join("")), width,
+    `expected ${width} colored panel columns in ${JSON.stringify(stripVTControlCharacters(line))}`);
+  assert.ok(cells.slice(panel.length).every(cell => cell.bg === outside),
+    "the rest of the transcript row keeps its own background");
 }
 
 function conversationSurface(assistant, enabled) {
@@ -113,13 +122,13 @@ test("printable ASCII panels skip segmentation while Unicode stays grapheme-awar
     assert.doesNotMatch(transformed, /~~~~text/);
     for (const width of [1, 2, 3, 4, 12, 40]) {
       const padding = width >= 4 ? 1 : 0;
-      const available = Math.max(1, width - padding * 2);
       const row = "  a\tb  ` ]](path) trailing  ".replace(/\t/g, "   ");
+      const available = Math.min(row.length, width - padding * 2);
       const rendered = f.transform("~~~~text\n" + row + "\n~~~~", { availableWidth: width }).split("\n").filter(Boolean)
         .map(line => stripVTControlCharacters(/^(`+) ([\s\S]*) \1$/.exec(line)[2]));
       const expected = [];
       for (let offset = 0; offset < row.length; offset += available) {
-        expected.push(" ".repeat(padding) + row.slice(offset, offset + available).padEnd(width - padding));
+        expected.push(" ".repeat(padding) + row.slice(offset, offset + available).padEnd(available + padding));
       }
       assert.deepEqual(rendered, expected, `literal ASCII output at width ${width}`);
     }
@@ -159,6 +168,18 @@ test("native Pi synthesizes visible fence borders; panels replace only the displ
   for (const row of ["before", "root", "├── child", "│   └── leaf", "└── end", "after"]) assert.ok(rendered.includes(row), row);
   assert.ok(component.render(100).some(line => /\x1b\[48;[25];/.test(line)));
   assert.equal(source, "before\n\n```text\nroot\n├── child\n│   └── leaf\n└── end\n```\n\nafter");
+});
+
+test("short panels fit their longest displayed line, including tabs, wide glyphs and source spaces", () => {
+  const f = fixture();
+  const component = f.markdown("```text\nx\n\n\t中👩‍💻  \n```");
+  for (const width of [40, 120]) {
+    const rows = component.render(width).filter(line => styledCharacters(line).some(cell => cell.bg !== undefined));
+    assert.equal(rows.length, 3, "blank code rows are retained");
+    for (const row of rows) assertPanelBackground(row, 11);
+  }
+  const empty = f.markdown("```text\n```").render(80);
+  assertPanelBackground(empty.find(line => styledCharacters(line)[0]?.bg), 3);
 });
 
 test("literal content, whitespace, Markdown, math, HTML and tree characters survive rendering", () => {
@@ -258,7 +279,7 @@ test("a list-prefixed fence does not swallow the following top-level panel", () 
   assert.doesNotMatch(transformed, /```text/);
   const rendered = f.markdown(text).render(80);
   const panelRow = rendered.find(line => stripVTControlCharacters(line).trim() === "top-level");
-  assertSolidBackground(panelRow, 80);
+  assertPanelBackground(panelRow, "top-level".length + 2);
   assert.ok(rendered.some(line => stripVTControlCharacters(line).includes("const a = 1;")));
 });
 
@@ -274,7 +295,7 @@ for (const [kind, nested] of [["quote", "> ```js\n> nested"], ["list", "- ```js\
       const rendered = f.markdown(text, { isStreaming }).render(80);
       const top = rendered.findIndex(row => stripVTControlCharacters(row).trim() === "TOP-LEVEL");
       assert.ok(top >= 0, `${nested}/${isStreaming}`);
-      assertSolidBackground(rendered[top], 80);
+      assertPanelBackground(rendered[top], "TOP-LEVEL".length + 2);
       // Only native inter-block blank rows may differ before the new panel.
       assert.deepEqual(rendered.slice(0, top).filter(row => stripVTControlCharacters(row).trim()),
         nestedNative.filter(row => stripVTControlCharacters(row).trim()), "nested code retains exact native styling");
@@ -302,7 +323,9 @@ test("assistant JSON and code keep distinct, quieter syntax accents over a solid
             const rendered = surface.render(100);
             const row = rendered.find(line => stripVTControlCharacters(line).trim() === body);
             assert.ok(row, JSON.stringify({ language, appearance, conversationPanels, rendered: rendered.map(stripVTControlCharacters) }));
-            assertSolidBackground(row, 100);
+            const width = visibleWidth(body) + 2;
+            const outside = styledCharacters(rendered.find(line => stripVTControlCharacters(line).trim() === "before"))[0].bg;
+            assertPanelBackground(row, width, outside);
             const expected = styledCharacters(themes.highlightCode(body, language)[0]);
             const actual = styledCharacters(row).slice(1, 1 + [...body].length);
             assert.equal(actual.map(cell => cell.character).join(""), body);
@@ -310,7 +333,7 @@ test("assistant JSON and code keep distinct, quieter syntax accents over a solid
             assert.ok(actual.some((cell, i) => expected[i]?.fg && cell.fg !== expected[i].fg), "syntax colors are softened");
             const label = rendered.find(line => stripVTControlCharacters(line).trim().toLowerCase() === language);
             assert.ok(label, "named non-plaintext blocks have a language-only label");
-            assertSolidBackground(label, 100);
+            assertPanelBackground(label, width, outside);
             assert.notEqual(styledCharacters(label)[0].bg, styledCharacters(row)[0].bg, "header and code use separate surfaces");
             assert.doesNotMatch(rendered.map(stripVTControlCharacters).join("\n"), /```|title=ignored/);
           } finally { surface.dispose(); }
@@ -370,7 +393,7 @@ test("language info strings select only the first word; aliases, unknown and unl
     const rendered = f.markdown(`${opening}\r\n${body}\r\n${closing}`).render(100);
     const row = rendered.find(line => stripVTControlCharacters(line) === " " + body + " ".repeat(99 - visibleWidth(body)));
     assert.ok(row, opening);
-    assertSolidBackground(row, 100);
+    assertPanelBackground(row, visibleWidth(body) + 2);
     const otherRows = rendered.map(stripVTControlCharacters).filter(line => line.trim() && !line.includes(body));
     assert.deepEqual(otherRows.map(line => line.trim().toLowerCase()), language ? [language] : [], opening);
     assert.doesNotMatch(rendered.map(stripVTControlCharacters).join("\n"), /title=sample|file=tree|linenos|```|~~~~/);
@@ -396,11 +419,20 @@ test("user code remains byte-for-byte native except existing explicit plaintext 
     assert.deepEqual(actual.render(80), native.render(80), text);
   }
   for (const language of ["text", "plaintext", "txt", "TEXT"]) {
-    const text = `\`\`\`${language}\n  user tree\n\`\`\``;
+    const text = `before\n\n\`\`\`${language}\n  user tree\n\`\`\``;
     const actual = new UserMessageComponent(text, themes.getMarkdownTheme(), 0, [f.transformer]);
     assert.doesNotMatch(plain(actual, 80).join("\n"), /```/);
-    const row = actual.render(80).find(line => stripVTControlCharacters(line).trim() === "user tree");
-    assertSolidBackground(row, 80);
+    // Native user Markdown does not restore its background after a nested
+    // explicit background reset; Conversation panels does.
+    const nativeRow = actual.render(80).find(line => stripVTControlCharacters(line).trim() === "user tree");
+    assertPanelBackground(nativeRow, "  user tree".length + 2);
+    const surface = conversationSurface(actual, true);
+    try {
+      const rows = surface.render(80);
+      const row = rows.find(line => stripVTControlCharacters(line).trim() === "user tree");
+      const outside = styledCharacters(rows.find(line => stripVTControlCharacters(line).trim() === "before"))[0].bg;
+      assertPanelBackground(row, "  user tree".length + 2, outside);
+    } finally { surface.dispose(); }
   }
 });
 
@@ -443,11 +475,11 @@ test("syntax ANSI boundaries preserve a combining grapheme in streaming/final as
       const panelRows = rendered.filter(row => /\x1b\[48;[25];/.test(row));
       assert.equal(stripVTControlCharacters(panelRows[0]).trim(), "js");
       assert.deepEqual(panelRows.slice(1).map(stripVTControlCharacters), expected, `${width}/${isStreaming}: accent stays attached to n`);
-      panels.push({ rows: panelRows, width });
+      panels.push({ rows: panelRows, width: Math.min(width, visibleWidth(body) + 2) });
       assert.deepEqual(message, original);
     }
   }
-  for (const { rows, width } of panels) for (const row of rows) assertSolidBackground(row, width);
+  for (const { rows, width } of panels) for (const row of rows) assertPanelBackground(row, width);
 });
 
 test("long single-line JSON wraps with bounded ANSI output and renders through the actual assistant", () => {
@@ -500,7 +532,7 @@ test("language labels are literal-protected, not Markdown/math, and fit narrow r
     const rendered = f.markdown(text).render(80);
     const label = rendered.find(line => stripVTControlCharacters(line).trim() === language);
     assert.ok(label, language);
-    assertSolidBackground(label, 80);
+    assertPanelBackground(label, Math.max("body".length, visibleWidth(language)) + 2);
     assert.doesNotMatch(rendered.map(stripVTControlCharacters).join("\n"), /ignored-title/);
     for (const width of [1, 2, 4, 8, 12]) {
       const rows = f.markdown(text).render(width);
@@ -519,7 +551,7 @@ test("literal ANSI resets cannot break solid code-panel backgrounds", () => {
         const rows = f.markdown(`\`\`\`${language}\n${body}\n\`\`\``).render(70);
         const row = rows.find(line => stripVTControlCharacters(line).includes("left"));
         assert.equal(stripVTControlCharacters(row).trim(), "left  right  middle  end");
-        assertSolidBackground(row, 70);
+        assertPanelBackground(row, "left  right  middle  end".length + 2);
       }
     }
   } finally { themes.initTheme("dark", false); }
@@ -612,7 +644,7 @@ test("highlighted and fallback panels resize to one/two columns and retain wide 
         }
         const row = component.render(100).find(line => stripVTControlCharacters(line).includes("glyphs"));
         assert.equal(stripVTControlCharacters(row), " " + body + " ".repeat(99 - visibleWidth(body)));
-        assertSolidBackground(row, 100);
+        assertPanelBackground(row, visibleWidth(body) + 2);
       }
     }
     themes.initTheme("dark", false);
@@ -841,6 +873,25 @@ test("fullscreen Copy hits only its label and copies each literal block across s
     assert.equal(f.notices.length, 2);
     assert.match(f.notices[1].message, /copied/i);
     assert.deepEqual(message, original);
+  } finally { await f.dispose(); }
+});
+
+test("a short code block keeps Copy next to its language label when the terminal widens", async () => {
+  const f = await copyFixture({ conversationPanels: true });
+  try {
+    f.assistant("```js\nx\n```");
+    const narrow = f.frame(44);
+    const wide = f.frame(80);
+    const [button] = copyCells(wide);
+    assert.deepEqual(copyCells(narrow), [button]);
+    assert.equal(wide[button.y].trim(), "js [Copy]");
+    assert.equal(button.x, 5, "Copy starts after the output margin, panel padding, label and gap");
+    f.click({ ...button, x: button.x + copyLabel.length });
+    await settleCopy();
+    assert.deepEqual(f.writes, [], "the padding outside the button is not clickable");
+    f.click(button);
+    await settleCopy();
+    assert.deepEqual(f.writes, ["x"]);
   } finally { await f.dispose(); }
 });
 
