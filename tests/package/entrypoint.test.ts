@@ -102,7 +102,16 @@ describe("single package composition", () => {
     };
     const zero = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
 
+    await command.handler("status", context);
+    expect(context.ui.notify).toHaveBeenLastCalledWith("Provider trace is off.", "info");
+    expect(extension.handlers.has("provider_stream_event")).toBe(false);
     await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
+    await command.handler("", context);
+    expect(context.ui.notify).toHaveBeenLastCalledWith(expect.stringContaining("Provider trace is on"), "info");
+    expect(extension.handlers.get("provider_stream_event")).toHaveLength(1);
+    await command.handler("", context);
+    expect(context.ui.notify).toHaveBeenLastCalledWith(expect.stringContaining("Provider trace is off"), "info");
+    expect(extension.handlers.has("provider_stream_event")).toBe(false);
     await command.handler("on", context);
     await command.handler("on", context);
     expect(extension.handlers.get("provider_stream_event")).toHaveLength(1);

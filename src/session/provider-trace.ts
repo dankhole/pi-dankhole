@@ -97,16 +97,16 @@ export function registerProviderTrace(pi: ExtensionAPI): void {
   const active = (ctx: { sessionManager: { getSessionId(): string } }) => capture?.session === ctx.sessionManager.getSessionId();
 
   pi.registerCommand("provider-trace", {
-    description: "Opt in to local, metadata-only Codex diagnostics for this Pi session",
+    description: "Toggle local Codex diagnostics for this session (off by default)",
     handler: async (args, ctx) => {
-      const action = args.trim().toLowerCase() || "status";
+      const action = args.trim().toLowerCase() || (capture ? "off" : "on");
       if (action === "off") {
         stop();
         ctx.ui.notify("Provider trace is off. Existing logs are kept.", "info");
         return;
       }
       if (action !== "on" && action !== "status") {
-        ctx.ui.notify("Usage: /provider-trace on|off|status", "warning");
+        ctx.ui.notify("Usage: /provider-trace [on|off|status]", "warning");
         return;
       }
       const path = join(getAgentDir(), "diagnostics", "codex-provider.jsonl");

@@ -3,8 +3,8 @@
 Use this when Pi reports `Request blocked` on OpenAI Codex. It observes the regular request pipeline; it doesn't change, retry, or send requests. It is independent of Quarterdeck.
 
 1. In an open Pi chat running this package, wait for active workers to finish, then run `/reload` to pick up the new command.
-2. Run `/provider-trace on` in the affected chat **before** sending your next normal request. Capture a failure and, if possible, a nearby success. For a comparison in another chat, opt in there too.
-3. Run `/provider-trace off` when done. `/provider-trace status` checks the current chat. Switching chats, reloading, or restarting turns capture off; explicitly re-enable if needed.
+2. Tracing starts **off**. Click or run `/provider-trace` in the affected chat **before** sending your next normal request to turn it on, or use `/provider-trace on`. Capture a failure and, if possible, a nearby success. For a comparison in another chat, opt in there too.
+3. Click or run `/provider-trace` again to turn it off, or use `/provider-trace off`. `/provider-trace status` checks without toggling. Switching chats, reloading, or restarting turns capture off; re-enable if needed.
 
 Pi writes one JSON line per finalized Codex assistant response to `~/.pi/agent/diagnostics/codex-provider.jsonl` (under the active Pi agent directory), with one rotated backup named `codex-provider.jsonl.previous`. Each is limited to about 512 KiB; concurrent captures can briefly overshoot at rotation. The command shows the resolved path. On a write failure the trace turns itself off and notifies you. Turning it off doesn't delete either file; remove both after diagnosis if you don't need them.
 
