@@ -58,7 +58,7 @@ export function registerStatusLine(pi: ExtensionAPI, enabled: boolean, {
 
   let context: ExtensionContext | undefined;
   let refresh: (() => void) | undefined;
-  let syncCodex: ((afterTurn?: boolean) => void) | undefined;
+  let syncCodex: ((running?: boolean) => void) | undefined;
   let clearFooter: (() => void) | undefined;
   let clearEditor: (() => void) | undefined;
   let thinking: string = "off";
@@ -88,9 +88,9 @@ export function registerStatusLine(pi: ExtensionAPI, enabled: boolean, {
       refresh = repaint;
       const unsubscribe = footerData.onBranchChange(repaint);
       const codex = showCodexUsage ? createCodexStatus(readUsage, repaint) : undefined;
-      const updateCodex = (afterTurn = false) => {
+      const updateCodex = (running?: boolean) => {
         codex?.setEnabled(context?.model?.provider === "openai-codex" && subscription(context));
-        if (afterTurn) codex?.refreshAfterTurn();
+        if (running !== undefined) codex?.setRunning(running);
       };
       if (codex) {
         syncCodex = updateCodex;
@@ -283,7 +283,10 @@ export function registerStatusLine(pi: ExtensionAPI, enabled: boolean, {
     syncCodex?.();
     refresh?.();
   });
-  if (showCodexUsage) pi.on("agent_settled", () => { syncCodex?.(true); });
+  if (showCodexUsage) {
+    pi.on("agent_start", () => { syncCodex?.(true); });
+    pi.on("agent_settled", () => { syncCodex?.(false); });
+  }
   pi.on("thinking_level_select", event => { thinking = event.level; refresh?.(); });
   // Data remains native/persisted: streaming usage is not added a second time or used to guess context.
   pi.on("message_end", () => { refresh?.(); });

@@ -565,6 +565,7 @@ test("Codex quota off does not read usage even on a Codex subscription", async t
   const f = codexFixture();
   await emit(extension, "session_start", f.ctx);
   await emit(extension, "model_select", f.ctx);
+  await emit(extension, "agent_start", f.ctx);
   await emit(extension, "agent_settled", f.ctx);
   assert.equal(calls, 0);
   assert.equal(clock.timers.size, 0);
@@ -605,6 +606,42 @@ test("Codex quota refreshes asynchronously after turns and while idle without po
   await flushCodex();
   assert.equal(calls, 3);
   assert.doesNotMatch(text(f), /Codex left:/, "failed refresh drops the cached number");
+  await emit(extension, "session_shutdown", f.ctx);
+  assert.equal(clock.timers.size, 0);
+});
+
+test("Codex weekly quota refreshes during a long run, before the next idle poll", async t => {
+  const minute = 60_000;
+  let calls = 0;
+  const { extension } = await load(true, undefined, async () => [
+    { usedPercent: [0, 30, 35, 36, 40][calls++], windowDurationMins: 10080 },
+  ]);
+  const clock = timeouts(t);
+  const f = codexFixture();
+  await emit(extension, "session_start", f.ctx);
+  await flushCodex();
+  assert.match(text(f), /Codex left: 7d 100%/);
+
+  clock.advance(20_000);
+  await emit(extension, "agent_start", f.ctx);
+  clock.advance(39_999);
+  assert.equal(calls, 1, "starting work does not bypass the throttle");
+  clock.advance(1);
+  await flushCodex();
+  assert.match(text(f), /Codex left: 7d 70%/, "updates without waiting for the run to settle");
+  clock.advance(minute);
+  await flushCodex();
+  assert.match(text(f), /Codex left: 7d 65%/, "continues polling during the same run");
+
+  await emit(extension, "agent_settled", f.ctx);
+  clock.advance(minute);
+  await flushCodex();
+  assert.match(text(f), /Codex left: 7d 64%/, "settlement still requests a final refresh");
+  clock.advance(5 * minute - 1);
+  assert.equal(calls, 4, "settled sessions return to the slower idle cadence");
+  clock.advance(1);
+  await flushCodex();
+  assert.match(text(f), /Codex left: 7d 60%/);
   await emit(extension, "session_shutdown", f.ctx);
   assert.equal(clock.timers.size, 0);
 });

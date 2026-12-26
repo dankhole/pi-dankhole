@@ -7,6 +7,7 @@ const MAX_AGE_MS = IDLE_REFRESH_MS + MIN_REFRESH_MS;
 /** Owns one timer and one read at most; the footer owns this controller. */
 export function createCodexStatus(read: typeof readCodexUsage, repaint: () => void) {
   let enabled = false;
+  let running = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let request: AbortController | undefined;
   let refreshRequested = false;
@@ -41,7 +42,9 @@ export function createCodexStatus(read: typeof readCodexUsage, repaint: () => vo
     const changed = snapshot !== undefined || windows.length > 0;
     snapshot = windows.length > 0 ? { at: now, windows } : undefined;
     const nextReset = Math.min(Infinity, ...windows.map(window => (window.resetsAt ?? 0) * 1000).filter(at => at > now));
-    const delay = refreshRequested ? throttleDelay(now) : Math.max(MIN_REFRESH_MS, Math.min(IDLE_REFRESH_MS, nextReset - now));
+    const delay = running || refreshRequested
+      ? throttleDelay(now)
+      : Math.max(MIN_REFRESH_MS, Math.min(IDLE_REFRESH_MS, nextReset - now));
     schedule(delay);
     if (changed) repaint();
   }
@@ -58,7 +61,9 @@ export function createCodexStatus(read: typeof readCodexUsage, repaint: () => vo
         snapshot = undefined;
       }
     },
-    refreshAfterTurn() {
+    setRunning(next: boolean) {
+      if (next && running) return;
+      running = next;
       if (!enabled) return;
       if (request) { refreshRequested = true; return; }
       const delay = throttleDelay(Date.now());
