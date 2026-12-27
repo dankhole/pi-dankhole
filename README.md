@@ -38,7 +38,7 @@ If Pi reports `Request blocked`, use `/provider-trace on` in the affected chat b
 
 ## Development
 
-Requires Node.js 22.19+; local development and compatibility checks target Pi **1.11.0**. Pi supplies host modules at runtime; the pinned development dependencies do not update your installed Pi. The interface suite also passes on Pi **1.10.0**, and was previously tested on **1.5.2** and **1.4.0**.
+Requires Node.js 22.19+; local development and compatibility checks target Pi **1.12.0**. Pi supplies host modules at runtime; the pinned development dependencies do not update your installed Pi. The interface suite also passes on Pi **1.10.0**, and was previously tested on **1.5.2** and **1.4.0**.
 
 ```sh
 npm ci --ignore-scripts
