@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { type ExtensionAPI, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { type ContextEvent, type ExtensionAPI, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { isCodexRequestBlock } from "./codex-request-block.js";
+import { loadWebSocketStats, snapshot, unknownWebSocket, webSocketDelta } from "./provider-websocket.js";
+
+const NOTIFICATION = "subagent-notification";
 
 const CODEX_API = "openai-codex-responses";
 const MAX_LOG_BYTES = 512 * 1024;
@@ -55,8 +59,43 @@ function summarize(payload: Record<string, unknown>, input: unknown[]) {
   };
 }
 
+// Pi converts extension messages to user messages after this hook. Count the
+// visible custom messages (a coalesced batch is one), not workers or receipts.
+function summarizeWorker(messages: ContextEvent["messages"], startedByNotification?: boolean) {
+  let trigger: "notification" | "user" | "tool" | "other" | "unknown" = "unknown";
+  let notifications = 0;
+  let launches = 0;
+  for (const message of messages) {
+    switch (message.role) {
+      case "system": break;
+      case "assistant":
+        trigger = "unknown";
+        for (const part of message.content) if (part.type === "toolCall" && part.name === "Agent") launches++;
+        break;
+      case "custom":
+        // This package appends question reminders *after* the starting input.
+        if (message.customType === "compact-tools:question-reminder") break;
+        if (message.customType === NOTIFICATION) {
+          trigger = "notification";
+          notifications++;
+        } else trigger = "other";
+        break;
+      case "user": trigger = "user"; break;
+      case "toolResult": trigger = "tool"; break;
+      case "bashExecution": if (!message.excludeFromContext) trigger = "other"; break;
+      // A summary is not evidence of the messages it replaced.
+      default: trigger = "unknown";
+    }
+  }
+  return { trigger, notifications, launches, startedByNotification };
+}
+
 interface Attempt {
   started: number;
+  baseline?: ReturnType<typeof snapshot>;
+  created?: boolean;
+  ambiguous: boolean;
+  previousResponseIdPresent?: boolean;
   request: ReturnType<typeof summarize>;
   httpCount: number;
   firstHttpStatus?: number;
@@ -85,12 +124,18 @@ function append(path: string, row: object): void {
 }
 
 export function registerProviderTrace(pi: ExtensionAPI): void {
-  let capture: { id: string; session: string; path: string; sequence: number } | undefined;
+  let capture: { id: string; session: string; path: string; sequence: number; readStats: ReturnType<typeof loadWebSocketStats> } | undefined;
   let pending: Attempt | undefined;
+  let worker: ReturnType<typeof summarizeWorker> | undefined;
+  let startedByNotification: boolean | undefined;
   let unsubscribe: (() => void)[] = [];
 
+  const clearRequest = () => {
+    pending = worker = startedByNotification = undefined;
+  };
   const stop = () => {
-    capture = pending = undefined;
+    capture = undefined;
+    clearRequest();
     for (const off of unsubscribe) off();
     unsubscribe = [];
   };
@@ -117,16 +162,38 @@ export function registerProviderTrace(pi: ExtensionAPI): void {
           ctx.ui.notify("Provider trace could not create the local log directory.", "warning");
           return;
         }
-        capture = { id: randomUUID(), session: ctx.sessionManager.getSessionId(), path, sequence: 0 };
+        capture = { id: randomUUID(), session: ctx.sessionManager.getSessionId(), path, sequence: 0, readStats: loadWebSocketStats() };
         unsubscribe = [
+          pi.on("before_agent_start", (event, startCtx) => {
+            if (!active(startCtx)) return;
+            clearRequest();
+            if (event.messageType === "user") startedByNotification = false;
+            if (event.messageType === "custom" && typeof event.message?.customType === "string") {
+              startedByNotification = event.message.customType === NOTIFICATION;
+            }
+          }),
+          pi.on("context", (event, contextCtx) => {
+            if (!active(contextCtx)) return;
+            const start = startedByNotification;
+            clearRequest(); // Only the first request can be tied to before_agent_start.
+            try {
+              worker = summarizeWorker(event.messages, start);
+            } catch {
+              // Do not report zero counts for an unreadable context.
+            }
+          }),
+          pi.on("agent_end", (_event, endCtx) => { if (active(endCtx)) clearRequest(); }),
           pi.on("before_provider_request", (event, requestCtx) => {
-            if (!active(requestCtx)) return;
+            if (!capture || !active(requestCtx)) return;
+            const ambiguous = !!pending;
+            if (ambiguous) worker = undefined;
             pending = undefined;
             const body = object(event.payload);
             if (!body || !Array.isArray(body.input) || body.stream !== true || body.store !== false) return;
             const started = performance.now();
             try {
-              pending = { started, request: summarize(body, body.input), httpCount: 0, streamSeen: false, blocked: false };
+              const baseline = worker && body.prompt_cache_key === capture.session ? snapshot(capture.readStats, capture.session) : undefined;
+              pending = { started, request: summarize(body, body.input), baseline, ambiguous, httpCount: 0, streamSeen: false, blocked: false };
             } catch {
               // Diagnostics must not throw into the request pipeline.
             }
@@ -146,8 +213,15 @@ export function registerProviderTrace(pi: ExtensionAPI): void {
               pending.firstStreamMs = Math.round(performance.now() - pending.started);
             }
             const data = object(event.data);
+            if (pending.terminal) pending.ambiguous = true;
             if (data?.type === "response.created") {
-              pending.responseId = responseId(object(data.response)?.id);
+              if (pending.created) pending.ambiguous = true;
+              pending.created = true;
+              const response = object(data.response);
+              pending.responseId = responseId(response?.id);
+              const previous = response?.previous_response_id;
+              if (previous === null) pending.previousResponseIdPresent = false;
+              else if (typeof previous === "string" && previous.length > 0) pending.previousResponseIdPresent = true;
               return;
             }
             const terminal = TERMINAL_EVENTS.find(type => type === data?.type);
@@ -169,15 +243,22 @@ export function registerProviderTrace(pi: ExtensionAPI): void {
           pi.on("message_end", (event, messageCtx) => {
             if (!capture || !active(messageCtx) || event.message.role !== "assistant") return;
             const attempt = pending;
-            pending = undefined;
+            const context = worker;
+            clearRequest();
             const message = event.message;
             if (message.api !== CODEX_API) return;
+            const websocket = attempt?.streamSeen && !attempt.httpCount && !attempt.ambiguous ? {
+              ...webSocketDelta(attempt.baseline, attempt.baseline && snapshot(capture.readStats, capture.session)),
+              previousResponseIdPresent: attempt.previousResponseIdPresent,
+            } : unknownWebSocket;
             try {
               append(capture.path, {
                 schema: 1, capture: capture.id, sequence: ++capture.sequence, at: new Date().toISOString(),
+                worker: context ?? { trigger: "unknown" }, websocket,
                 model: /^[a-zA-Z0-9._:-]{1,100}$/.test(message.model) ? message.model : undefined,
                 thinkingLevel: message.thinkingLevel,
-                result: message.stopReason, blocked: !!attempt?.blocked || isBlocked(message.errorMessage),
+                result: message.stopReason, finalBlocked: isCodexRequestBlock(message),
+                blocked: !!attempt?.blocked || isBlocked(message.errorMessage),
                 responseId: responseId(message.responseId) ?? attempt?.responseId,
                 elapsedMs: attempt ? Math.round(performance.now() - attempt.started) : message.durationMs,
                 firstStreamMs: attempt?.firstStreamMs,

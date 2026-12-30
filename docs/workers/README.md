@@ -130,6 +130,10 @@ Memory uses an explicit namespace, not the goal label. Existing memory files are
 
 ### Completion recovery
 
+Two consecutive main-agent `Codex error: Request blocked.` responses pause automatic completion delivery for that session. Workers keep running. When a result is waiting, the TUI warns once and shows the hold; `/agents diagnostics` reports the guard state. This prevents another worker from immediately starting a third request. It doesn't change the provider, cancel requests Pi already accepted, or stop user input or Pi's own retries. One block alone leaves the usual recovery path open.
+
+Use `/agents recover` and `/agents recover inspect <delivery-id>` to review pending results without sending anything. A successful main reply or tool-use turn releases the hold. For an intentional attempt while paused, use `/agents recover check` when idle or `/agents recover retry <delivery-id>` for just one result. These commands can start another model request; they don't override queued user input or permanently clear the guard. An unrelated error or cancellation is not proof of recovery. The guard is in memory, not a persistent preference; the normal restart rules below still apply.
+
 New terminal worker results are captured as versioned, parent-session-owned custom entries before completion observers run. Each captured run has a distinct delivery ID, including resumes of the same worker. Send attempts and consumption/dismissal are recorded separately. A successful void `sendMessage()` return is **not** delivery confirmation: matching canonical notification entries supply transcript evidence, including coalesced results.
 
 A throwing idle observation keeps the result pending. A throwing or otherwise unconfirmed send retains an uncertain result instead of dropping or automatically resending it. Synchronous append failures warn and keep in-memory results available; they do not prevent ordinary delivery. Diagnostics tolerate stale public getters and report unknown state rather than throw from a watchdog.

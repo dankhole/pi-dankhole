@@ -75,12 +75,12 @@ export class CompletionOutbox {
     };
   }
 
-  /** Only delivery-eligible snapshots age the stall watchdog; manual holds do not. */
-  getWatchdogState(): PendingCompletions {
+  /** A pause holds the queue, not sends already issued without a receipt. */
+  getWatchdogState(queuePaused = false): PendingCompletions {
     let count = 0;
     let oldest = Infinity;
     for (const entry of this.messages) {
-      if (entry.state === "held") continue;
+      if (entry.state === "held" || (queuePaused && entry.state === "queued")) continue;
       count++;
       oldest = Math.min(oldest, entry.watchdogAt);
     }

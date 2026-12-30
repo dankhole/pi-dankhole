@@ -34,7 +34,9 @@ This request-local hook preserves dynamic tool guidance, documentation, project 
 
 ## Codex request diagnostics
 
-If Pi reports `Request blocked`, use `/provider-trace on` in the affected chat before continuing normal work. It logs structured Codex error and request metadata for failures **and** successes, without saving prompts or raw provider events. See [how to capture and interpret a trace](docs/provider-trace.md).
+After two consecutive Codex `Request blocked` errors in the main chat, Pi Dankhole pauses automatic worker notifications, not the workers. Use `/agents recover` to inspect results without starting a turn. A successful main reply or tool call resumes delivery. `/agents recover check` can deliberately send queued results when idle and may start another request. See [completion recovery](docs/workers/README.md#completion-recovery).
+
+For diagnostics, use `/provider-trace on` in the affected chat before continuing normal work. It records structured Codex request metadata for failures **and** successes, without saving prompts or raw provider events. See [how to capture and compare traces offline](docs/provider-trace.md).
 
 ## Development
 

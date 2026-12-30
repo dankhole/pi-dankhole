@@ -23,6 +23,7 @@ import { AgentManager, type SpawnOptions } from "./agent-manager.js";
 import { getAgentConversation, getDefaultMaxTurns, getGraceTurns, getRememberAgents, normalizeMaxTurns, SUBAGENT_TOOL_NAMES, setDefaultMaxTurns, setGraceTurns, setRememberAgents, steerAgent } from "./agent-runner.js";
 import { inChildSessionContext } from "./child-context.js";
 import { CompletionDiagnostics, describeCompletionDiagnostic, describeCompletionWarning, observePublicParent } from "./completion-diagnostics.js";
+import { CompletionGuard } from "./completion-guard.js";
 import { CompletionJournal, type CompletionResult, type CompletionSnapshot } from "./completion-journal.js";
 import { CompletionOutbox, type OutboxMessage } from "./completion-outbox.js";
 import { type RpcHandle, registerRpcHandlers } from "./cross-extension-rpc.js";
@@ -316,10 +317,9 @@ export default function (pi: ExtensionAPI, monitor?: StallMonitor) {
   let completionStatusUi: ExtensionContext["ui"] | undefined;
   let completionStatusText: string | undefined;
   let parentCompacting = false;
-  let automaticDeliveryPaused = false;
-  let explicitRecoveryCheck = false;
   interface CompletionOwner {
     sessionId: string;
+    guard: CompletionGuard;
     journal: CompletionJournal;
     context: ExtensionContext;
     captureOpen: boolean;
@@ -327,6 +327,19 @@ export default function (pi: ExtensionAPI, monitor?: StallMonitor) {
     receiptCursor: number;
   }
   let completionOwner: CompletionOwner | undefined;
+  let explicitRecoveryOwner: CompletionOwner | undefined;
+
+  function activeCompletionOwner(ctx = currentCtx): CompletionOwner | undefined {
+    const owner = completionOwner;
+    if (!owner || owner.closing) return undefined;
+    try { return ctx?.sessionManager.getSessionId() === owner.sessionId ? owner : undefined; }
+    catch { return undefined; } // A replaced runtime's context can throw.
+  }
+
+  function deliveryAllowed(owner: CompletionOwner | undefined): owner is CompletionOwner {
+    return !!owner && !owner.closing && (!owner.guard.paused || explicitRecoveryOwner === owner);
+  }
+
   const completionRuns = new Map<string, { owner: CompletionOwner; deliveryId: string }>();
   const completionWarnings = new Set<string>();
 
@@ -376,11 +389,18 @@ export default function (pi: ExtensionAPI, monitor?: StallMonitor) {
       if (count === 0) clearCompletionStatus();
       else if (currentCtx?.hasUI) {
         const state = outbox.getState();
+        const blocked = state.queued > 0 && completionOwner?.guard.blocked && !completionOwner.closing;
+        if (blocked) {
+          completionWarning("codex-blocks", "Codex blocked two consecutive main-agent requests. Automatic worker notifications are paused; workers continue. "
+            + "Inspect results with /agents recover. A successful main-agent turn resumes delivery, or use /agents recover check when idle (may start a model turn).");
+        }
         const waitingFor = state.held + state.uncertain > 0 ? "recovery (/agents recover)"
           : state.inFlight > 0 ? "delivery confirmation" : parentCompacting ? "compaction" : "the main agent";
         // Pi 1.4's TUI routes Escape to abortCompaction during compaction.
-        const cancelHint = parentCompacting && currentCtx.mode === "tui" ? " — Esc to cancel" : "";
-        const text = `${count} worker result${count === 1 ? "" : "s"} waiting for ${waitingFor}${cancelHint}`;
+        const cancelHint = !blocked && parentCompacting && currentCtx.mode === "tui" ? " — Esc to cancel" : "";
+        const results = `${count} worker result${count === 1 ? "" : "s"}`;
+        const text = blocked ? `Codex paused delivery: ${results} · /agents recover check`
+          : `${results} waiting for ${waitingFor}${cancelHint}`;
         if (completionStatusUi === currentCtx.ui && completionStatusText === text) return;
         completionStatusUi = currentCtx.ui;
         completionStatusText = text;
@@ -395,7 +415,7 @@ export default function (pi: ExtensionAPI, monitor?: StallMonitor) {
       const state = outbox.getState();
       const durability = completionOwner ? completionOwner.journal.summary().durabilityDegraded ? "unverified/degraded" : "verified" : "unknown";
       return { ...observePublicParent(currentCtx), idleObservation: parentLifecycle.getObservationState(), uncertainDeliveries: state.uncertain,
-        deliveryState: `queued=${state.queued}, in-flight=${state.inFlight}, uncertain=${state.uncertain}, held=${state.held}, automatic delivery paused=${automaticDeliveryPaused}, durability=${durability}` };
+        deliveryState: `queued=${state.queued}, in-flight=${state.inFlight}, uncertain=${state.uncertain}, held=${state.held}, automatic delivery paused=${completionOwner?.guard.paused ?? true}, Codex block guard=${completionOwner?.guard.diagnostic ?? "unknown"}, durability=${durability}` };
     },
     (snapshot, notify) => {
       // The immediate status above is the only banner owner. The watchdog
@@ -405,7 +425,8 @@ export default function (pi: ExtensionAPI, monitor?: StallMonitor) {
       }
     },
     () => ({ widget: widget.getAnimationTimerCount(), fleet: fleet.getRefreshTimerCount(), foreground: foregroundSpinnerCount }),
-    () => outbox.getWatchdogState(),
+    // An intentional pause isn't an idle stall. Unconfirmed sends still warrant a warning.
+    () => outbox.getWatchdogState(completionOwner?.guard.paused),
   );
   const outbox: CompletionOutbox = new CompletionOutbox(
     (message) => pi.sendMessage<NotificationDetails>({
@@ -416,13 +437,14 @@ export default function (pi: ExtensionAPI, monitor?: StallMonitor) {
     }, { deliverAs: "steer", triggerTurn: true }),
     // The low-level signal disappears between retry attempts; the host stays
     // busy until automatic recovery and abort cleanup have actually settled.
-    () => !completionOwner || completionOwner.closing || (automaticDeliveryPaused && !explicitRecoveryCheck) || !parentLifecycle.isPublicIdle(),
+    () => !deliveryAllowed(completionOwner) || !parentLifecycle.isPublicIdle(),
     undefined,
     {
-      getOwnerSessionId: () => completionOwner?.closing ? undefined : completionOwner?.sessionId,
-      // The public queue includes steering and follow-ups. Either gets the
-      // next opportunity to run before worker completions can trigger a turn.
-      canDeliver: () => completionOwner?.context.hasPendingMessages() === false,
+      getOwnerSessionId: () => activeCompletionOwner()?.sessionId,
+      // turn_end and settlement can flush without an idle probe. Deliberate
+      // recovery bypasses only the hold, never session ownership or user input.
+      canDeliver: () => deliveryAllowed(completionOwner) && !completionOwner.context.signal?.aborted
+        && completionOwner.context.hasPendingMessages() === false,
       onAttempt: ids => { completionOwner?.journal.attempt(ids); },
       onFailure: failure => completionWarning(`outbox-${failure.kind}`, failure.kind === "queue-observation"
         ? "Pi's message queue could not be checked. Worker results are still queued; no send was attempted."
@@ -679,7 +701,7 @@ export default function (pi: ExtensionAPI, monitor?: StallMonitor) {
   let sessionGeneration = 0;
   let foregroundSpinnerCount = 0;
   const parentLifecycle: ParentLifecycle = new ParentLifecycle(
-    () => outbox.getState().queued,
+    () => completionOwner?.guard.paused ? 0 : outbox.getState().queued,
     () => { reconcileCompletions(); outbox.onIdle(); reconcileCompletions(); },
     () => { completionDiagnostics.observe("summary_abort"); },
   );
@@ -708,7 +730,6 @@ export default function (pi: ExtensionAPI, monitor?: StallMonitor) {
     if (!ownsManagerRegistry) return;
     steeringHandoffs = undefined;
     parentCompacting = false;
-    automaticDeliveryPaused = false;
     clearCompletionStatus();
     sessionGeneration++;
     currentCtx = ctx;
@@ -720,20 +741,18 @@ export default function (pi: ExtensionAPI, monitor?: StallMonitor) {
         completionOwner.context = ctx;
         reconcileCompletions();
       } else {
-        automaticDeliveryPaused = false;
-        explicitRecoveryCheck = false;
         if (completionOwner) { completionOwner.captureOpen = false; completionOwner.closing = true; }
         for (const entry of outbox.entries()) outbox.cancel(entry.id);
         completionWarnings.clear();
         const owner: CompletionOwner = {
-          sessionId, context: ctx, captureOpen: true, closing: false, receiptCursor: 0,
+          sessionId, context: ctx, guard: new CompletionGuard(), captureOpen: true, closing: false, receiptCursor: 0,
           journal: new CompletionJournal(sessionId, (type, data) => {
             if (completionOwner !== owner || !owner.captureOpen) throw new Error("Completion session owner is no longer active");
             pi.appendEntry(type, data);
           }, { onWarning: warning => {
             // Public readonly session managers cannot prove disk durability. Report
             // that uncertainty in recovery/diagnostics, not on every normal session.
-            if (warning.kind !== "memory-only") completionWarning(`journal-${warning.kind}`, warning.message);
+            if (owner === completionOwner && warning.kind !== "memory-only") completionWarning(`journal-${warning.kind}`, warning.message);
           } }),
         };
         completionOwner = owner;
@@ -1098,23 +1117,39 @@ export default function (pi: ExtensionAPI, monitor?: StallMonitor) {
 
   // The parent's tool batch is done and its next model call not yet made: the
   // boundary where completions are delivered, as in Claude Code.
-  pi.on("turn_end", (event) => {
-    const stopReason = event.message.role === "assistant" ? event.message.stopReason : undefined;
+  pi.on("turn_end", (event, ctx) => {
+    const owner = activeCompletionOwner(ctx);
+    if (!owner || event.message.role !== "assistant") return;
+    const { stopReason } = event.message;
     completionDiagnostics.observe("turn_end", stopReason);
-    if (stopReason === "aborted") automaticDeliveryPaused = true;
-    else if (stopReason !== "error") automaticDeliveryPaused = false;
+    // Count only finalized main turns, not stream events, message_end or agent_end.
+    // Escape during tool execution can abort even a successful toolUse response.
+    const { guard } = owner;
+    const wasBlocked = guard.blocked;
+    let cancelled: boolean;
+    try { cancelled = owner.context.signal?.aborted === true; }
+    catch { return; } // A stale context cannot establish a safe boundary.
+    if (cancelled) guard.abort();
+    else guard.turnEnded(event.message);
+    if (wasBlocked !== guard.blocked) {
+      if (!guard.blocked) completionWarnings.delete("codex-blocks");
+      updateCompletionStatus();
+    }
     reconcileCompletions();
     outbox.onTurnEnd(stopReason);
     reconcileCompletions();
   });
   pi.on("agent_settled", (event, ctx) => {
+    const owner = activeCompletionOwner(ctx);
+    if (!owner) return;
     if (ctx) forgetParentPrompt(ctx);
     parentLifecycle.settle();
     completionDiagnostics.observe("agent_settled");
-    // User abort must not immediately start another model turn with waiting results.
-    automaticDeliveryPaused = event?.aborted === true;
+    // Pi also settles failed runs with aborted=false. Only a successful turn
+    // releases a previous hold; still reconcile unconfirmed sends on settlement.
+    if (event?.aborted) owner.guard.abort();
     reconcileCompletions();
-    outbox.onSettled(automaticDeliveryPaused);
+    outbox.onSettled(event?.aborted);
     reconcileCompletions();
   });
   pi.on("input", (event) => {
@@ -2575,8 +2610,8 @@ export default function (pi: ExtensionAPI, monitor?: StallMonitor) {
     ctx.ui.notify(message, level);
   }
 
-  function checkCompletionIdleExplicitly(deliveryId?: string): boolean {
-    explicitRecoveryCheck = true;
+  function checkCompletionIdleExplicitly(owner: CompletionOwner, deliveryId?: string): boolean {
+    explicitRecoveryOwner = owner;
     try {
       if (deliveryId === undefined) return parentLifecycle.checkNow();
       if (!parentLifecycle.isPublicIdle()) return false;
@@ -2584,13 +2619,13 @@ export default function (pi: ExtensionAPI, monitor?: StallMonitor) {
       outbox.onIdle(deliveryId);
       reconcileCompletions();
       return true;
-    } finally { explicitRecoveryCheck = false; }
+    } finally { explicitRecoveryOwner = undefined; }
   }
 
   async function recoverCompletions(args: string[], ctx: ExtensionCommandContext): Promise<void> {
     reconcileCompletions();
-    const owner = completionOwner;
-    if (!owner || owner.closing) { ctx.ui.notify("No active completion recovery owner.", "warning"); return; }
+    const owner = activeCompletionOwner(ctx);
+    if (!owner) { ctx.ui.notify("No active completion recovery owner.", "warning"); return; }
     const [action = "list", id] = args;
     if (action === "list") {
       const summary = owner.journal.summary();
@@ -2602,7 +2637,7 @@ export default function (pi: ExtensionAPI, monitor?: StallMonitor) {
       return;
     }
     if (action === "check") {
-      const checked = checkCompletionIdleExplicitly();
+      const checked = checkCompletionIdleExplicitly(owner);
       ctx.ui.notify(checked
         ? "Public idle verified; checked already-queued completions. Pending user messages take priority; held/uncertain results require explicit retry. Send acceptance is not durable delivery confirmation."
         : "Parent is busy or its state is unknown; no completion delivery was forced. Escape requests cancellation in Pi; a hook may still need to return.", checked ? "info" : "warning");
@@ -2661,7 +2696,7 @@ export default function (pi: ExtensionAPI, monitor?: StallMonitor) {
       }
       const requeued = outbox.retry(completion.snapshot.deliveryId)
         || outbox.entries().some(entry => entry.deliveryId === completion.snapshot.deliveryId && entry.state === "queued");
-      const checked = requeued && checkCompletionIdleExplicitly(completion.snapshot.deliveryId);
+      const checked = requeued && checkCompletionIdleExplicitly(owner, completion.snapshot.deliveryId);
       ctx.ui.notify(requeued
         ? checked ? "Selected completion checked at public idle; pending user messages take priority. Other queued results wait for the next safe boundary, and delivery stays unconfirmed until a transcript receipt appears."
           : "Selected completion is queued; the parent is busy or unknown, so it waits for a safe boundary."

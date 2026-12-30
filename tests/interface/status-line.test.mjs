@@ -727,6 +727,17 @@ test("without a custom editor the fallback is ONE row and narrow widths prioriti
   await emit(extension, "session_shutdown", f.ctx);
 });
 
+test("the worker delivery pause stays identifiable when its recovery command is clipped", async t => {
+  intervals(t);
+  const { extension } = await load();
+  const f = fixture();
+  f.statuses.set("subagents:pending-completions", "Codex paused delivery: 1 worker result · /agents recover check");
+  await emit(extension, "session_start", f.ctx);
+  assert.match(text(f, 48), /Codex paused/);
+  assert.match(text(f, 180), /Codex paused delivery: 1 worker result · \/agents recover check/);
+  await emit(extension, "session_shutdown", f.ctx);
+});
+
 test("the model stall warning leads the row and keeps its target and action at 26 columns", async t => {
   const saved = { TERM: process.env.TERM, NO_COLOR: process.env.NO_COLOR };
   t.after(() => { for (const [key, value] of Object.entries(saved)) value === undefined ? delete process.env[key] : process.env[key] = value; });

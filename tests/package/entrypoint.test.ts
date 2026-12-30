@@ -1,8 +1,9 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DefaultResourceLoader, type Extension, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { createEventBus, DefaultResourceLoader, type Extension, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerProviderTrace } from "../../src/session/provider-trace.js";
 import { runInChildSessionContext } from "../../src/workers/child-context.js";
@@ -65,6 +66,13 @@ describe("single package composition", () => {
     expect([...extension.tools.keys()].sort()).toEqual(["Agent", "ask_user", "get_subagent_result", "resolve_question", "steer_subagent", "stop_subagent"]);
     expect([...extension.commands.keys()].sort()).toEqual(["agents", "dankhole", "latest-input", "provider-trace", "q", "questions"]);
     expect(extension.handlers.has("provider_stream_event")).toBe(false);
+    // Exercise opt-in under Pi's real loader, not just the direct factory. Its
+    // pi-ai aliases need not expose the optional WebSocket debug subpath.
+    const trace = extension.commands.get("provider-trace")!;
+    await trace.handler("on", ctx());
+    expect(extension.handlers.get("provider_stream_event")).toHaveLength(1);
+    await trace.handler("off", ctx());
+    expect(extension.handlers.has("provider_stream_event")).toBe(false);
     expect(extension.toolRenderers).toHaveLength(1);
     expect(extension.handlers.get("context_with_system")).toHaveLength(1);
     expect(extension.handlers.get("message_update")).toHaveLength(1);
@@ -79,6 +87,30 @@ describe("single package composition", () => {
     const schema = extension.tools.get("Agent")!.definition.parameters;
     expect(schema.properties).not.toHaveProperty("subagent_type");
     expect(schema.properties).not.toHaveProperty("allow_nested");
+  });
+
+  it("resolves the pinned Pi loader's own WebSocket counters and rejects a separate registry", async () => {
+    // Exercise the same jiti aliases as a loaded extension, not Vitest's module registry.
+    const probe = join(scratch, "probe.ts");
+    const source = join(packageRoot, "src/session/provider-websocket.ts").replaceAll("\\", "/");
+    await writeFile(probe, `
+      import { loadWebSocketStats } from ${JSON.stringify(source)};
+      export default function probe(pi) {
+        pi.events.emit("probe", [loadWebSocketStats(), loadWebSocketStats(() => {})]);
+      }`);
+    const eventBus = createEventBus();
+    const observed = vi.fn();
+    eventBus.on("probe", observed);
+    const loader = new DefaultResourceLoader({
+      cwd: scratch, agentDir: scratch, settingsManager: SettingsManager.inMemory({}), eventBus,
+      additionalExtensionPaths: [probe], noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
+    });
+    await loader.reload();
+    expect(loader.getExtensions().errors).toEqual([]);
+    const api = import.meta.resolve("@earendil-works/pi-ai/api/openai-codex-responses");
+    const getter = createRequire(import.meta.url)(fileURLToPath(api)).getOpenAICodexWebSocketDebugStats;
+    expect(getter).toBeTypeOf("function");
+    expect(observed).toHaveBeenCalledExactlyOnceWith([getter, undefined]);
   });
 
   it("records only sanitized Codex metadata, compares successes, and turns off on session boundaries", async () => {

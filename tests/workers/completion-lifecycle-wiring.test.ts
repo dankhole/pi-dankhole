@@ -69,6 +69,212 @@ async function boot(manager?: SessionManager, idle = false) {
 
 const boundary = (b: BootedPi, stopReason = "toolUse") => b.lifecycle.get("turn_end")({ message: { role: "assistant", stopReason } });
 
+describe("Codex request-block completion hold", () => {
+  const blocked = {
+    role: "assistant", provider: "openai-codex", api: "openai-codex-responses",
+    stopReason: "error", errorMessage: "Codex error: Request blocked.",
+  };
+  type Parent = Awaited<ReturnType<typeof boot>>;
+
+  // One finalized turn, then Pi's non-aborted settlement even on provider error.
+  // Neither message_end, agent_end nor a second low-level run counts as a turn.
+  async function run(b: Parent, duringRequest?: () => Promise<void>) {
+    b.parent.idle = false;
+    b.lifecycle.get("agent_start")();
+    b.lifecycle.get("turn_start")();
+    await duringRequest?.();
+    b.lifecycle.get("message_end")?.({ message: blocked }, b.context);
+    b.lifecycle.get("turn_end")({ message: blocked, outcome: "error" }, b.context);
+    b.lifecycle.get("agent_end")({ messages: [blocked] }, b.context);
+    b.lifecycle.get("agent_before_settle")({ outcome: "error" }, b.context);
+    b.parent.idle = true;
+    b.lifecycle.get("agent_settled")({ aborted: false }, b.context);
+  }
+
+  it.each([false, true])("keeps the first block recoverable without extra turns (completion=%s)", async completion => {
+    const b = await boot();
+    if (completion) await b.spawn("first");
+    await run(b, completion ? () => b.finish("first") : undefined);
+    expect(b.pi.sendMessage).toHaveBeenCalledTimes(completion ? 1 : 0);
+    expect(b.context.ui.notify).not.toHaveBeenCalled();
+    await b.command("diagnostics");
+    expect(b.context.ui.notify.mock.lastCall[0]).toContain("Codex block guard=clear (1/2");
+    boundary(b, "stop");
+    await run(b);
+    expect(b.pi.sendMessage).toHaveBeenCalledTimes(completion ? 1 : 0);
+    await b.command("diagnostics");
+    expect(b.context.ui.notify.mock.lastCall[0]).toContain("automatic delivery paused=false");
+  });
+
+  it.each([false, true])("stops at the second block, never triggering another request (completion=%s)", async completion => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance"] });
+    const b = await boot();
+    if (completion) await b.spawn("PRIVATE worker");
+    await run(b);
+    await run(b, completion ? () => b.finish("PRIVATE worker") : undefined);
+    expect(b.context.ui.notify).toHaveBeenCalledTimes(completion ? 1 : 0);
+    await run(b);
+    for (const event of ["session_compact", "session_compact_failed", "session_tree"]) {
+      b.lifecycle.get(event)();
+      await vi.advanceTimersByTimeAsync(60_000);
+    }
+    expect(b.pi.sendMessage).not.toHaveBeenCalled();
+    expect(b.context.abort).not.toHaveBeenCalled();
+    expect(b.context.ui.notify).toHaveBeenCalledTimes(completion ? 1 : 0);
+    if (completion) {
+      expect(b.context.ui.notify).toHaveBeenCalledWith(expect.stringContaining("/agents recover check"), "warning");
+      expect(b.context.ui.setStatus).toHaveBeenLastCalledWith("subagents:pending-completions", "Codex paused delivery: 1 worker result · /agents recover check");
+    }
+    await b.command("diagnostics");
+    expect(b.context.ui.notify.mock.lastCall[0]).toContain("Codex block guard=paused after 2 consecutive Codex request blocks");
+    expect(JSON.stringify(b.context.ui.notify.mock.calls)).not.toContain("PRIVATE");
+    const journal = new CompletionJournal(b.sessionManager.getSessionId(), vi.fn());
+    expect(journal.restore(b.sessionManager.getEntries())).toMatchObject({ pending: completion ? 1 : 0, uncertain: 0, delivered: 0 });
+  });
+
+  it.each(["stop", "toolUse"])("holds late arrivals until a successful %s, with one warning per pause", async success => {
+    const b = await boot();
+    const id = await b.spawn("consumed");
+    await b.spawn("waiting");
+    await run(b);
+    await run(b);
+    expect(b.context.ui.notify).not.toHaveBeenCalled();
+    await b.finish("consumed"); // Already publicly idle, no summary or settlement needed.
+    expect(b.context.ui.notify).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("Codex blocked"), "warning");
+    const result = await b.tools.get("get_subagent_result").execute("read", { agent_id: id }, undefined, undefined, b.context);
+    expect(result.content[0].text).toContain("consumed result");
+    expect(b.context.ui.setStatus).toHaveBeenLastCalledWith("subagents:pending-completions", undefined);
+    await b.finish("waiting");
+    await b.lifecycle.get("session_start")({}, b.context); // Rebinding the same session is not recovery.
+    b.lifecycle.get("input")({});
+    b.lifecycle.get("before_agent_start")({});
+    b.lifecycle.get("turn_end")({ message: { role: "user" } });
+    for (const reason of ["pending", "length", "deferred", "error", "aborted"]) {
+      boundary(b, reason);
+      b.lifecycle.get("agent_settled")({ aborted: reason === "aborted" });
+    }
+    b.lifecycle.get("agent_settled")({ aborted: false });
+    expect(b.pi.sendMessage).not.toHaveBeenCalled();
+    expect(b.context.ui.notify).toHaveBeenCalledOnce();
+    boundary(b, success);
+    expect(b.pi.sendMessage).toHaveBeenCalledOnce();
+    expect(b.pi.sendMessage.mock.lastCall[0].content).toContain("waiting result");
+    expect(b.pi.sendMessage.mock.lastCall[0].content).not.toContain("consumed result");
+    await b.spawn("next pause");
+    await run(b);
+    await run(b, () => b.finish("next pause"));
+    expect(b.context.ui.notify).toHaveBeenCalledTimes(2);
+    expect(b.pi.sendMessage).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { errorMessage: "Codex error: Request blocked. Other failure" }, { errorMessage: "429 rate limit" },
+    { provider: "other" }, { api: "openai-responses" }, { stopReason: "aborted" },
+  ])("breaks the pre-threshold streak on %o", async override => {
+    const b = await boot();
+    await run(b);
+    b.lifecycle.get("turn_end")({ message: { ...blocked, ...override } });
+    await run(b);
+    await b.command("diagnostics");
+    expect(b.context.ui.notify.mock.lastCall[0]).toContain("Codex block guard=clear (1/2");
+    expect(b.context.ui.notify.mock.lastCall[0]).toContain(`automatic delivery paused=${override.stopReason === "aborted"}`);
+  });
+
+  it("lets deliberate recovery check only safe queued results, without releasing siblings or the latch", async () => {
+    const b = await boot();
+    await b.spawn("selected");
+    await b.spawn("sibling");
+    await run(b);
+    await run(b);
+    await b.finish("selected");
+    await b.finish("sibling");
+    const retry = `recover retry ${b.snapshots()[0].deliveryId}`;
+    b.parent.idle = false;
+    await b.command(retry);
+    b.parent.idle = true;
+    b.context.hasPendingMessages = () => true;
+    await b.command("recover check");
+    await b.command(retry);
+    b.context.hasPendingMessages = () => false;
+    b.context.signal = AbortSignal.abort();
+    boundary(b, "toolUse"); // Response succeeded but Escape cancelled the tool batch.
+    await b.command("recover check");
+    b.context.signal = undefined;
+    b.lifecycle.get("agent_settled")({ aborted: false });
+    expect(b.pi.sendMessage).not.toHaveBeenCalled();
+    await b.command(retry);
+    expect(b.pi.sendMessage).toHaveBeenCalledOnce();
+    expect(b.pi.sendMessage.mock.lastCall[0].content).toContain("selected result");
+    expect(b.pi.sendMessage.mock.lastCall[0].content).not.toContain("sibling result");
+    await run(b);
+    expect(b.pi.sendMessage).toHaveBeenCalledOnce();
+    await b.command("recover check");
+    expect(b.pi.sendMessage).toHaveBeenCalledTimes(2);
+    expect(b.pi.sendMessage.mock.lastCall[0].content).toContain("sibling result");
+    expect(b.pi.sendMessage.mock.lastCall[0].content).not.toContain("selected result");
+    await b.command("diagnostics");
+    expect(b.context.ui.notify.mock.lastCall[0]).toContain("Codex block guard=paused");
+  });
+
+  it("keeps watching a deliberate send with no receipt or settlement during a pause", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance"] });
+    const b = await boot();
+    await b.spawn("held");
+    await run(b);
+    await run(b, () => b.finish("held"));
+    await b.command("recover check"); // Void send; Pi may fail during preparation before it settles.
+    expect(b.pi.sendMessage).toHaveBeenCalledOnce();
+    b.context.ui.notify.mockClear();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(b.context.ui.notify).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("still waiting for delivery"), "warning");
+    expect(b.pi.sendMessage).toHaveBeenCalledOnce();
+  });
+
+  it("preserves uncertain warnings and duplicate-risk confirmation while blocked", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance"] });
+    const b = await boot();
+    await b.spawn("issued");
+    await b.finish("issued");
+    await run(b);
+    await run(b);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(b.context.ui.notify).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("Delivery unconfirmed"), "warning");
+    await b.command("recover check");
+    await b.command(`recover retry ${b.snapshots()[0].deliveryId}`);
+    expect(b.context.ui.confirm).toHaveBeenCalledOnce();
+    expect(b.pi.sendMessage).toHaveBeenCalledOnce();
+  });
+
+  it("isolates the hold, late results, callbacks and recovery commands across a fresh session switch", async () => {
+    const b = await boot();
+    await b.spawn("old");
+    await b.spawn("old late");
+    await run(b);
+    await run(b, () => b.finish("old"));
+    const manager = SessionManager.inMemory(environment!.dir);
+    const replacement = ctx({ sessionManager: manager, hasUI: true });
+    replacement.ui.onTerminalInput = vi.fn(() => vi.fn());
+    b.pi.appendEntry.mockImplementation((type: string, data: unknown) => { manager.appendCustomEntry(type, data); });
+    await b.lifecycle.get("session_start")({ reason: "new" }, replacement);
+    await b.finish("old late");
+    expect(replacement.ui.notify).not.toHaveBeenCalled();
+    b.lifecycle.get("turn_end")({ message: blocked }, b.context);
+    b.lifecycle.get("agent_settled")({ aborted: true }, b.context);
+    b.lifecycle.get("turn_end")({ message: blocked }, replacement);
+    await b.tools.get("Agent").execute("new", { prompt: "new", description: "new", run_in_background: true }, undefined, undefined, replacement);
+    await b.finish("new");
+    expect(b.pi.sendMessage).toHaveBeenCalledOnce();
+    expect(b.pi.sendMessage.mock.lastCall[0].content).toContain("new result");
+    expect(b.pi.sendMessage.mock.lastCall[0].content).not.toContain("old");
+    b.lifecycle.get("turn_end")({ message: blocked }, replacement);
+    await b.tools.get("Agent").execute("new2", { prompt: "new2", description: "new2", run_in_background: true }, undefined, undefined, replacement);
+    await b.finish("new2");
+    expect(replacement.ui.notify).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("Codex blocked"), "warning");
+    await b.command("recover check"); // An old command context has no authority here.
+    expect(b.pi.sendMessage).toHaveBeenCalledOnce();
+  });
+});
+
 describe("completion journal/lifecycle integration", () => {
   it("keeps unproven durability visible without a popup on an otherwise normal completion", async () => {
     const b = await boot();
@@ -286,6 +492,7 @@ describe("completion journal/lifecycle integration", () => {
     Object.defineProperty(b.context, "signal", { get: () => { throw new Error("private signal getter"); } });
     await b.spawn("unknown observations");
     await b.finish("unknown observations");
+    expect(() => boundary(b)).not.toThrow();
     await b.command("recover check");
     await b.command("diagnostics");
     const text = b.context.ui.notify.mock.calls.at(-1)[0];
