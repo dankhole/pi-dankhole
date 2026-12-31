@@ -4,12 +4,12 @@ import type { StopReason } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import { inChildSessionContext } from "../workers/child-context.js";
-import { loadSettings } from "../workers/settings.js";
+import { DEFAULT_STALL_WARNING_SECONDS, loadStallWarningSeconds } from "../workers/settings.js";
+import { bestEffort, scheduleUnref, stallElapsed } from "./stall-timing.js";
 
 /** Shared by the main session and the worker runner. */
 export const MODEL_STALL_EVENT = "pi-dankhole:model-stall";
 export const MODEL_CALL_ENTRY = "pi-dankhole:model-call";
-const DEFAULT_STALL_WARNING_SECONDS = 120;
 
 export type StallPhase = "first_output" | "streaming";
 export type StallTarget = { scope: "main" } | { scope: "worker"; agentId: string; description: string };
@@ -99,23 +99,6 @@ type Call = {
   stalled: boolean;
   thinking?: boolean;
 };
-
-/** Diagnostics and presentation must not interfere with a turn. */
-function bestEffort<T>(callback: () => T): T | undefined {
-  try { return callback(); } catch { return undefined; }
-}
-
-function scheduleUnref(callback: () => void, delayMs: number): () => void {
-  const timeout = setTimeout(callback, delayMs);
-  timeout.unref();
-  return () => clearTimeout(timeout);
-}
-
-export function stallElapsed(silentSince: number) {
-  const elapsed = Math.max(0, Date.now() - silentSince);
-  const unit = elapsed < 60_000 ? 1_000 : 60_000;
-  return { label: `${Math.floor(elapsed / unit)}${unit === 1_000 ? "s" : "m"}`, nextTickMs: unit - elapsed % unit };
-}
 
 export function createStallMonitor({ emit, status, log }: StallMonitorDeps, seconds = DEFAULT_STALL_WARNING_SECONDS) {
   let thresholdMs = seconds * 1_000;
@@ -362,7 +345,7 @@ export function registerStallWatch(pi: ExtensionAPI): StallMonitor | undefined {
     resetSession();
     const manager = ctx.sessionManager;
     active = { ctx, manager, id: manager.getSessionId(), holdEntries: false };
-    monitor.configureSession(loadSettings(ctx.cwd).stallWarningSeconds ?? DEFAULT_STALL_WARNING_SECONDS);
+    monitor.configureSession(loadStallWarningSeconds(ctx.cwd));
     main = monitor.watch({ scope: "main" }, { model: () => ctx.model });
   });
   pi.on("session_shutdown", resetSession);

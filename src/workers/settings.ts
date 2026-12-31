@@ -6,6 +6,7 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { ViewerMarkdownMode, WidgetMode } from "./types.js";
 
 export type ToolDescriptionMode = "full" | "compact" | "custom";
+export const DEFAULT_STALL_WARNING_SECONDS = 120;
 
 export interface SubagentsSettings {
   maxConcurrent?: number;
@@ -14,7 +15,7 @@ export interface SubagentsSettings {
   /** 0 means unlimited. */
   defaultMaxTurns?: number;
   graceTurns?: number;
-  /** Seconds without model output before warning; 0 disables. */
+  /** Seconds without model output or spent compacting before warning; 0 disables. */
   stallWarningSeconds?: number;
   backgroundByDefault?: boolean;
   scopeModels?: boolean;
@@ -107,6 +108,10 @@ export function loadSettings(cwd: string = process.cwd()): SubagentsSettings {
     ...readSettingsFile(join(getAgentDir(), "subagents.json")),
     ...readSettingsFile(join(cwd, ".pi", "subagents.json")),
   };
+}
+
+export function loadStallWarningSeconds(cwd: string): number {
+  return loadSettings(cwd).stallWarningSeconds ?? DEFAULT_STALL_WARNING_SECONDS;
 }
 
 /** Save project-local settings only; report failures rather than claiming persistence. */

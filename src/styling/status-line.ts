@@ -2,6 +2,7 @@ import { stripVTControlCharacters } from "node:util";
 import { type ExtensionAPI, type ExtensionContext, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { formatTokens, hasNerdFonts } from "../../vendor/powerline/footer-helpers.ts";
+import { COMPACTION_STALL_EVENT, COMPACTION_WARNING_TEXT } from "../session/compaction-watch.js";
 import { MODEL_STALL_EVENT } from "../session/stall-watch.js";
 import { codexWindowLabel, createCodexStatus } from "./codex-status.ts";
 import { readCodexUsage } from "./codex-usage.ts";
@@ -15,6 +16,32 @@ type CompactionState = { enabled: false } | { enabled: true; reserveTokens: numb
 /** Text from sessions/extensions is data, not terminal instructions. Theme it after sanitizing. */
 function clean(text: string): string {
   return stripVTControlCharacters(text).replace(/[\x00-\x1f\x7f-\x9f]/g, " ").replace(/ +/g, " ").trim();
+}
+
+/** These are our own published status fields, not text read back from the terminal. */
+function stallWarnings(statuses: ReadonlyMap<string, string>, width: number, onlyTogether: boolean, ellipsis: string): string[] {
+  const compaction = clean(statuses.get(COMPACTION_STALL_EVENT) ?? "");
+  const model = clean(statuses.get(MODEL_STALL_EVENT) ?? "");
+  if (onlyTogether && (!compaction || !model)) return [];
+  const compactTime = compaction.startsWith(`${COMPACTION_WARNING_TEXT} · `)
+    ? / · (\d+[sm]) · Esc to cancel$/.exec(compaction)?.[1] : undefined;
+  const mediumCompaction = compactTime ? `Compaction ${compactTime} · Esc to cancel` : compaction;
+  const shortCompaction = compactTime ? `Compact ${compactTime} Esc` : compaction;
+  if (!model) return [[compaction, mediumCompaction, shortCompaction].find(text => visibleWidth(text) <= width)
+    ?? truncateToWidth(shortCompaction, width, ellipsis)];
+  if (!compaction) return [model];
+
+  const modelParts = /^(.+): no output (\d+[sm]) · /.exec(model);
+  const mainAndWorkers = /^main \+ (\d+) workers?$/.exec(modelParts?.[1] ?? "");
+  const workers = /^(\d+) workers$/.exec(modelParts?.[1] ?? "");
+  const target = mainAndWorkers ? `Main+${mainAndWorkers[1]}` : modelParts?.[1] === "main" ? "Main" : workers ? `${workers[1]} workers` : "Worker";
+  const shortModel = modelParts ? `${target} silent ${modelParts[2]}` : model;
+  const pairs = [[compaction, model], [mediumCompaction, model], [mediumCompaction, shortModel], [shortCompaction, shortModel]];
+  const fit = pairs.find(([first, second]) => visibleWidth(first) + 1 + visibleWidth(second) <= width);
+  if (fit) return fit;
+  if (onlyTogether) return [];
+  const split = Math.min(visibleWidth(shortCompaction), Math.floor((width - 1) / 2));
+  return [truncateToWidth(shortCompaction, split, ellipsis), truncateToWidth(shortModel, width - split - 1, ellipsis)];
 }
 
 /** Same cumulative sources as Pi's native footer, including billed errors/aborts. */
@@ -77,8 +104,8 @@ export function registerStatusLine(pi: ExtensionAPI, enabled: boolean, {
     if (ctx.mode !== "tui" || !ctx.hasUI || typeof ctx.ui?.setFooter !== "function") return;
     context = ctx;
     thinking = ctx.thinkingLevel ?? pi.getThinkingLevel();
-    let renderStats = (_width: number): string => "";
-    const inputBar = installInputBar(ctx, () => context ?? ctx, () => thinking, width => renderStats(width), keepAwake);
+    let renderStats = (_width: number, _warningsOnly = false): string => "";
+    const inputBar = installInputBar(ctx, () => context ?? ctx, () => thinking, (width, warningsOnly) => renderStats(width, warningsOnly), keepAwake);
     clearEditor = inputBar?.dispose;
     // Tracks ownership so shutdown cannot clear a footer installed later by another extension.
     let disposed = false;
@@ -144,9 +171,14 @@ export function registerStatusLine(pi: ExtensionAPI, enabled: boolean, {
         if (refresh === repaint) refresh = undefined;
       };
       disposeComponent = dispose;
-      renderStats = (width: number): string => {
+      renderStats = (width, warningsOnly = false): string => {
         if (disposed || !context || width < 1) return "";
         width = Math.floor(width);
+        const plain = process.env.TERM === "dumb" || process.env.NO_COLOR !== undefined;
+        const fg = (color: Parameters<typeof theme.fg>[0], text: string) => plain ? text : theme.fg(color, text);
+        const statuses = footerData.getExtensionStatuses();
+        const warnings = stallWarnings(statuses, width, warningsOnly, plain ? "..." : "…");
+        if (warningsOnly) return warnings.map(text => fg("warning", text)).join(" ");
         const current = context;
         const manager = current.sessionManager;
         // Public session entries are append-only; every append moves the leaf.
@@ -164,9 +196,7 @@ export function registerStatusLine(pi: ExtensionAPI, enabled: boolean, {
           cachedContext = { manager, session, leaf, model, contextWindow, usage: current.getContextUsage() };
         }
         const totals = cached.totals;
-        const plain = process.env.TERM === "dumb" || process.env.NO_COLOR !== undefined;
         const nerd = !plain && hasNerdFonts();
-        const fg = (color: Parameters<typeof theme.fg>[0], text: string) => plain ? text : theme.fg(color, text);
         const branch = footerData.getGitBranch();
         const usage = cachedContext.usage;
         const window = usage?.contextWindow ?? current.model?.contextWindow;
@@ -183,9 +213,7 @@ export function registerStatusLine(pi: ExtensionAPI, enabled: boolean, {
           ? Math.max(0, (threshold - tokens) * 100 / threshold) : undefined;
         const segments: { text: string; priority: number; clip: boolean | number }[] = [];
         const add = (text: string, priority: number, clip: boolean | number = false) => segments.push({ text, priority, clip });
-        const statuses = footerData.getExtensionStatuses();
-        const stallWarning = clean(statuses.get(MODEL_STALL_EVENT) ?? "");
-        if (stallWarning) add(fg("warning", stallWarning), 110, visibleWidth(stallWarning));
+        for (const warning of warnings) if (warning) add(fg("warning", warning), 110, visibleWidth(warning));
         if (branch) add(fg("success", `${nerd ? "" : plain ? "git" : "⎇"} ${clean(branch)}`), 80, true);
         add((percent ?? 0) > 90 ? fg("error", contextText) : (percent ?? 0) > 70 ? fg("warning", contextText) : paint(theme, "context", contextText), 85);
         if (compaction?.enabled === false) add(fg("dim", "auto off"), 84);
@@ -228,7 +256,7 @@ export function registerStatusLine(pi: ExtensionAPI, enabled: boolean, {
           }
         }
         for (const [key, value] of [...statuses].sort(([a], [b]) => a.localeCompare(b))) {
-          if (key === MODEL_STALL_EVENT || key === "subagents" || key === "mcp") continue;
+          if (key === MODEL_STALL_EVENT || key === COMPACTION_STALL_EVENT || key === "subagents" || key === "mcp") continue;
           const status = clean(value);
           const timer = key === "compact-tools:chat-timer";
           if (status) add(timer ? paint(theme, "elapsed", status) : fg("dim", status), timer ? 100 : 95, true);

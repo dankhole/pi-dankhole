@@ -765,6 +765,31 @@ test("the model stall warning leads the row and keeps its target and action at 2
   }
 });
 
+test("compaction and model/worker stall warnings share the row and yield independently", async () => {
+  const { extension } = await load();
+  const f = fixture();
+  const compaction = "Compaction is taking longer than expected · 2m · Esc to cancel";
+  const model = "main + 1 worker: no output 2m · Esc; /agents, x twice";
+  f.statuses.set("pi-dankhole:compaction-stall", compaction);
+  f.statuses.set("pi-dankhole:model-stall", model);
+  f.statuses.set("subagents:pending-completions", "1 worker result waiting for compaction — Esc to cancel");
+  await emit(extension, "session_start", f.ctx);
+  const wide = text(f);
+  for (const expected of [compaction, model, "1 worker result waiting for compaction"]) assert.ok(wide.includes(expected), wide);
+  for (const width of [36, 60, 80]) {
+    const [row] = f.render(width);
+    assert.ok(visibleWidth(row) <= width);
+    const narrow = stripVTControlCharacters(row);
+    assert.match(narrow, /(?:Compact 2m Esc|Compaction 2m · Esc to cancel)/);
+    assert.match(narrow, /(?:Main\+1 silent 2m|main \+ 1 worker: no output 2m)/);
+    if (width === 36) assert.match(narrow, /^Compact 2m Esc Main\+1 silent 2m/);
+  }
+  f.statuses.delete("pi-dankhole:compaction-stall");
+  assert.ok(text(f).startsWith(model));
+  assert.doesNotMatch(text(f), /Compaction is taking longer than expected/);
+  await emit(extension, "session_shutdown", f.ctx);
+});
+
 test("footer fields have five distinct restrained colors on dark/light and native context warnings win", async t => {
   intervals(t);
   const saved = { TERM: process.env.TERM, NO_COLOR: process.env.NO_COLOR, PI_NERD_FONTS: process.env.PI_NERD_FONTS };

@@ -6,6 +6,7 @@ import { getThinkingLevelDisplay, hasNerdFonts } from "../../vendor/powerline/fo
 import { paint } from "./palette.ts";
 
 type EditorFactory = NonNullable<Parameters<ExtensionContext["ui"]["setEditorComponent"]>[0]>;
+type RenderStats = (width: number, warningsOnly?: boolean) => string;
 
 function clean(value: string): string {
   return stripVTControlCharacters(value).replace(/[\x00-\x1f\x7f-\x9f]/g, " ").replace(/ +/g, " ").trim();
@@ -13,7 +14,7 @@ function clean(value: string): string {
 
 /** Border styling, native inset and outer spacing; Pi owns editing, history, completion, paste and images. */
 class InputBar extends CustomEditor {
-  constructor(...args: [...Parameters<EditorFactory>, () => ExtensionContext, () => string, (width: number) => string, boolean]) {
+  constructor(...args: [...Parameters<EditorFactory>, () => ExtensionContext, () => string, RenderStats, boolean]) {
     const [tui, theme, keybindings, getContext, getThinking, getStats, keepAwake] = args;
     super(tui, theme, keybindings, { embedWorkingStatus: true, paddingX: 1 });
     this.getContext = getContext;
@@ -24,7 +25,7 @@ class InputBar extends CustomEditor {
 
   private readonly getContext: () => ExtensionContext;
   private readonly getThinking: () => string;
-  private readonly getStats: (width: number) => string;
+  private readonly getStats: RenderStats;
   private readonly keepAwake: boolean;
   private hasWorkingStatus = false;
   private historyReady = false;
@@ -102,10 +103,15 @@ class InputBar extends CustomEditor {
     const crumb = paint(theme, "model", modelText) + paint(theme, "thinking", thinkingText)
       + decorate(separator) + paint(theme, "folder", folderText);
     const prefix = truncateToWidth(awake + decorate(plain ? "- " : "─ ") + crumb + " ", leftBudget, "");
-    const stats = this.getStats(Math.max(0, width - visibleWidth(prefix) - nativeReserve - 1));
-    const nativeWidth = Math.max(0, width - visibleWidth(prefix) - visibleWidth(stats) - (stats ? 1 : 0));
+    const statsWidth = Math.max(0, width - visibleWidth(prefix) - nativeReserve - 1);
+    // If both stall warnings need the space, yield the breadcrumb and retain
+    // a few columns for Pi's native spinner. Keep native overflow geometry.
+    const warnings = statsWidth < 36 && hiddenLineCount === 0 ? this.getStats(width - 5, true) : "";
+    const left = warnings ? "" : prefix;
+    const stats = warnings || this.getStats(statsWidth);
+    const nativeWidth = Math.max(0, width - visibleWidth(left) - visibleWidth(stats) - (stats ? 1 : 0));
     const native = truncateToWidth(super.renderTopBorder(nativeWidth, hiddenLineCount), nativeWidth, "");
-    return prefix + native + (stats ? " " + stats : "");
+    return left + native + (stats ? " " + stats : "");
   }
 }
 
@@ -114,7 +120,7 @@ export function installInputBar(
   ctx: ExtensionContext,
   getContext: () => ExtensionContext,
   getThinking: () => string = () => getContext().thinkingLevel ?? "off",
-  getStats: (width: number) => string = () => "",
+  getStats: RenderStats = () => "",
   keepAwake = false,
 ): { dispose: () => void; isActive: () => boolean } | undefined {
   if (typeof ctx.ui.setEditorComponent !== "function" || typeof ctx.ui.getEditorComponent !== "function") return undefined;

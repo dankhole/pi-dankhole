@@ -191,7 +191,7 @@ Global defaults live in `<agentDir>/subagents.json` (normally `~/.pi/agent/subag
 | `sectionColors` | `false` | Theme-color goal/model/thinking fields |
 | `viewerMarkdown` | `"assistant"` | `off`, `assistant`, or `all` |
 
-**Model stall warning.** If the main agent or a worker produces no output for 120 seconds, Pi shows a warning with the elapsed time and how to stop the affected agent. It does not stop or retry anything automatically. Set `stallWarningSeconds` in `subagents.json` (global or project) to change the delay, or set it to `0` to turn off warnings. Pi reads it at session start; it is not in `/agents` Settings. Compaction and branch-summary requests are not watched.
+**Stall warnings.** If the main agent or a worker produces no output for 120 seconds, Pi shows the elapsed time and how to stop the affected agent. Main-session context compaction has a separate elapsed deadline using the same delay; branch summaries are not watched. Nothing stops or retries automatically. Set `stallWarningSeconds` in `subagents.json` (global or project) to change the delay, or set it to `0` to turn off both warnings. Pi reads it at session start; it is not in `/agents` Settings. See [stall warnings](../model-stall-warning-plan.md).
 
 The widget and FleetView are mutually exclusive. Enabling either disables the other; if legacy settings enable both, `widgetMode` takes precedence.
 

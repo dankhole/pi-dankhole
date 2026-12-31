@@ -16,6 +16,7 @@ const { getThemeByName } = themeModule;
 const { InteractiveMode } = await fromPi("dist/modes/interactive/interactive-mode.js");
 const { KeybindingsManager } = await fromPi("dist/core/keybindings.js");
 const { CustomEditor } = await fromPi("dist/modes/interactive/components/custom-editor.js");
+const { CompactionStatusIndicator } = await fromPi("dist/modes/interactive/components/status-indicator.js");
 const { Container, visibleWidth, CURSOR_MARKER, setKeybindings } = await import(pathToFileURL(requirePi.resolve("@earendil-works/pi-tui")).href);
 const scratch = mkdtempSync(join(tmpdir(), "pi-input-bar-test-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -146,6 +147,25 @@ test("actual idle frame has outer whitespace and three native input rows with to
       writeFileSync(join(process.env.COMPACT_INPUT_SAMPLE_DIR, `width-${width}.txt`), ansi.map(stripVTControlCharacters).join("\n") + "\n");
     }
   }
+});
+
+test("36-column embedded input shows both terse stall warnings and Pi's compaction spinner", async t => {
+  environment(t, { NO_COLOR: "1" });
+  const f = await fixture(t);
+  const native = new CompactionStatusIndicator(f.tui, "threshold", text => text);
+  t.after(() => native.dispose());
+  f.editor.setWorkingStatusIndicator(native);
+  f.statuses.set("pi-dankhole:compaction-stall", "Compaction is taking longer than expected · 2m · Esc to cancel");
+  f.statuses.set("pi-dankhole:model-stall", "main + 1 worker: no output 2m · Esc; /agents, x twice");
+  const lines = f.lines(36);
+  const border = plainInput(lines[2]);
+  const spinner = native.renderSpinnerInBorder(4);
+  assert.ok(spinner && border.includes(spinner), border);
+  assert.match(border, /Compact 2m Esc Main\+1 silent 2m$/);
+  assert.doesNotMatch(border, /DeepSeek|playground|Q4/);
+  assert.deepEqual(f.footer.render(36), []);
+  assert.equal(visibleWidth(lines[2]), 36);
+  assert.ok(lines.every(line => visibleWidth(line) <= 36));
 });
 
 test("Codex quota appears in the input border without adding a footer row", async t => {

@@ -76,6 +76,8 @@ describe("single package composition", () => {
     expect(extension.toolRenderers).toHaveLength(1);
     expect(extension.handlers.get("context_with_system")).toHaveLength(1);
     expect(extension.handlers.get("message_update")).toHaveLength(1);
+    expect(extension.handlers.get("session_before_compact")).toHaveLength(3); // Deadline, worker delivery, then recovery.
+    expect(extension.handlers.get("session_compact_failed")).toHaveLength(2);
     const questionRenderers = extension.tools.get("ask_user")!.definition;
     expect(extension.toolRenderers![0]("ask_user", () => questionRenderers)).toBe(questionRenderers);
     const resolution = extension.tools.get("resolve_question")!.definition;

@@ -24,7 +24,7 @@ Feature modules retain their own state and shutdown cleanup. Questions are not p
 - Quarterdeck's existing worker events and manager-registry lookup remain unchanged.
 - Worktrees and namespaced memory remain supported; profiles, nesting, scheduling, workflows and grouped completion strategies stay removed.
 
-See [workers](docs/workers/README.md), [worker RPC](docs/workers/rpc.md), [interface and questions](docs/interface.md), and [migration/reconciliation](docs/migration.md).
+See [workers](docs/workers/README.md), [worker RPC](docs/workers/rpc.md), [interface and questions](docs/interface.md), [stall warnings](docs/model-stall-warning-plan.md), and [migration/reconciliation](docs/migration.md).
 
 ## Prompt guidance
 

@@ -1,4 +1,5 @@
-import { type StallState, stallElapsed } from "../session/stall-watch.js";
+import { stallElapsed } from "../session/stall-timing.js";
+import type { StallState } from "../session/stall-watch.js";
 import type { AgentRecord } from "./types.js";
 import type { Theme } from "./ui/agent-widget.js";
 
