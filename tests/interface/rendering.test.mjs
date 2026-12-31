@@ -314,8 +314,11 @@ test("settings dialog saves changes and reloads when idle", async () => {
           assert.match(menu[0], /Pi Dankhole settings/);
           assert.match(menu[2], /Keep awake while working \(macOS\).*off/);
           assert.match(menu.join("\n"), /Default tool view/);
-          assert.match(menu.join("\n"), /Per-tool options/);
-          assert.doesNotMatch(menu.join("\n"), /\bbash\b|\bread\b|\bcodemode\b/);
+          component.handleInput("\x1b[A"); // wrap to the last page
+          const lastPage = plain(component).join("\n");
+          assert.match(lastPage, /Per-tool options/);
+          assert.doesNotMatch(lastPage, /\bbash\b|\bread\b|\bcodemode\b/);
+          component.handleInput("\x1b[B"); // back to keep-awake
           component.handleInput("\x1b[B"); // keep-awake -> default view
           component.handleInput("\r"); // compact -> normal
           component.handleInput("\x1b"); // save and close
@@ -582,6 +585,68 @@ test("UI settings keep their defaults and persist independently", async () => {
   } finally { rmSync(path, { force: true }); }
 });
 
+test("recovery defaults stay off for missing or invalid user settings without rewriting them", async () => {
+  const { loadRecoverySettings, loadSettings } = await import("../../src/settings/interface.ts");
+  const path = join(scratch, "compact-tools.json");
+  const off = { recoverModelRequests: false, recoverCompactions: false, recoveryDiagnostics: false };
+  try {
+    assert.deepEqual(loadRecoverySettings(), off);
+    assert.equal(existsSync(path), false);
+    const enabled = { recoverModelRequests: true, recoverCompactions: true, recoveryDiagnostics: true };
+    for (const raw of ["{", "null", JSON.stringify({ ...enabled, keepAwake: 1 }),
+      ...Object.keys(off).flatMap(key => ["true", 1, null].map(value => JSON.stringify({ ...enabled, [key]: value }))),
+    ]) {
+      writeFileSync(path, raw);
+      assert.throws(() => loadSettings(path));
+      assert.deepEqual(loadRecoverySettings(scratch), off);
+      assert.equal(readFileSync(path, "utf8"), raw);
+    }
+    writeFileSync(path, JSON.stringify({ recoveryDiagnostics: true }));
+    assert.deepEqual(loadRecoverySettings(), { ...off, recoveryDiagnostics: true });
+    assert.deepEqual(loadRecoverySettings(join(scratch, "other-agent")), off);
+  } finally { rmSync(path, { force: true }); }
+});
+
+test("recovery switches save independently, reload and reopen with unrelated settings intact", async () => {
+  const { loadRecoverySettings } = await import("../../src/settings/interface.ts");
+  const path = join(scratch, "compact-tools.json");
+  const original = { tools: { bash: "normal" }, compactionNoticePercent: 23, futureSetting: "retain" };
+  const expected = { recoverModelRequests: false, recoverCompactions: false, recoveryDiagnostics: false };
+  writeFileSync(path, JSON.stringify(original));
+  let reloads = 0;
+  try {
+    for (const [stepsUp, label, key, description] of [
+      [4, "Codex chat retry recovery", "recoverModelRequests", /SSE on eligible Pi retries.*Codex.*main and worker chats/],
+      [3, "Codex compaction retry recovery", "recoverCompactions", /SSE on eligible Pi retries.*Codex.*main-session compaction only/],
+      [2, "Recovery diagnostics", "recoveryDiagnostics", /Opt in to local metadata logging for enabled recovery paths only/],
+    ]) {
+      const open = async edit => extension.commands.get("dankhole").handler("", {
+        mode: "tui", isIdle: () => true, reload: async () => { reloads++; },
+        ui: {
+          notify: message => assert.fail(message),
+          custom: factory => new Promise(resolve => {
+            const component = factory({ requestRender() {} }, themeModule.theme, {}, resolve);
+            const view = () => plain(component, 140).join("\n");
+            for (let i = 0; i < stepsUp; i++) component.handleInput("\x1b[A");
+            assert.match(view(), new RegExp(`${label} +${expected[key] ? "on" : "off"}`));
+            assert.match(view(), description);
+            if (edit) component.handleInput("\r");
+            component.handleInput("\x1b");
+          }),
+        },
+      });
+      const before = reloads;
+      await open(true);
+      expected[key] = true;
+      assert.deepEqual(loadRecoverySettings(), expected);
+      const saved = JSON.parse(readFileSync(path, "utf8"));
+      for (const [name, value] of Object.entries({ ...original, ...expected })) assert.deepEqual(saved[name], value);
+      await open(false);
+      assert.equal(reloads, before + 1);
+    }
+  } finally { rmSync(path, { force: true }); }
+});
+
 test("compaction countdown cutoff defaults to 20%, accepts custom bounds, and saves independently", async () => {
   const path = join(scratch, "compact-tools.json");
   try {
@@ -656,8 +721,7 @@ test("Codex quota opts in through settings and requires the Powerline status lin
         custom: factory => new Promise(resolve => {
           const component = factory({ requestRender() {} }, themeModule.theme, {}, resolve);
           assert.match(plain(component).join("\n"), /Show Codex quota +off/);
-          component.handleInput("\x1b[A"); // wrap to per-tool
-          component.handleInput("\x1b[A"); // Codex quota
+          for (let i = 0; i < 5; i++) component.handleInput("\x1b[A"); // wrap past per-tool and recovery
           component.handleInput("\r");
           assert.match(plain(component).join("\n"), /Show Codex quota +on/);
           component.handleInput("\x1b");

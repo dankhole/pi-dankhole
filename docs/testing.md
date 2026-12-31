@@ -54,6 +54,7 @@ These are starting points, not an exhaustive dependency graph. All interface pat
 | Conversation, thinking, text panels | `assistant-panels.test.mjs`, `thinking-collapse.test.mjs`, or `text-panels.test.mjs` |
 | Keep-awake | `keep-awake.test.mjs`; include `input-bar.test.mjs` for indicator changes |
 | Interface settings / registrar | Relevant settings cases in `rendering.test.mjs` and feature suites; `tests/package/entrypoint.test.ts` for combined registration |
+| Codex recovery | `tests/package/{request-recovery-host,recovery-transport,compaction-recovery,compaction-recovery-host}.test.ts`, `tests/workers/worker-recovery.test.ts`, `tests/interface/rendering.test.mjs`; include entrypoint, worker runner/resume, widget, fleet and viewer consumers as affected. Synthetic streams assert requested transport and call counts, not the wire protocol. |
 | Worker logic / UI helper | Matching worker test file plus its wiring/consumer tests; search the helper name in `tests/workers/` |
 | Worker runner, scope, resume, lifecycle | Matching `agent-runner*`, scope, resume, shutdown, completion, or RPC suites; use the relevant synthetic end-to-end test when the behavior crosses a real child-session boundary |
 | Package composition | `tests/package/entrypoint.test.ts` and affected feature wiring |

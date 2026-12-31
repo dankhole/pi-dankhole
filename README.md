@@ -12,7 +12,7 @@ Personal Pi customizations in one package, with separate feature modules.
 | `src/workers/` | Plain worker execution, scope, completion delivery, resume, usage and worker UI |
 | `src/questions/` | Persistent questions, answer UI and its accessibility palette |
 | `src/styling/` | Compact tool rows, grouping, transcript panels, pinned prompt, input/status presentation |
-| `src/session/` | Request-local prompt guidance, stall monitoring, opt-in Codex diagnostics, and optional macOS keep-awake |
+| `src/session/` | Request-local prompt guidance, stall monitoring, opt-in Codex recovery and diagnostics, optional macOS keep-awake |
 | `src/settings/interface.ts` | Existing interface settings and settings command |
 | `vendor/` | Attributed third-party helpers and licenses |
 
@@ -20,7 +20,7 @@ Feature modules retain their own state and shutdown cleanup. Questions are not p
 
 - Worker settings: `~/.pi/agent/subagents.json`, with project overrides in `.pi/subagents.json`.
 - Interface settings: `~/.pi/agent/compact-tools.json`.
-- Commands: `/agents`, `/dankhole`, `/latest-input`, `/provider-trace`, `/q`, and `/questions`.
+- Commands: `/agents`, `/compaction-recovery`, `/dankhole`, `/latest-input`, `/provider-trace`, `/q`, and `/questions`.
 - Quarterdeck's existing worker events and manager-registry lookup remain unchanged.
 - Worktrees and namespaced memory remain supported; profiles, nesting, scheduling, workflows and grouped completion strategies stay removed.
 
@@ -37,6 +37,16 @@ This request-local hook preserves dynamic tool guidance, documentation, project 
 After two consecutive Codex `Request blocked` errors in the main chat, Pi Dankhole pauses automatic worker notifications, not the workers. Use `/agents recover` to inspect results without starting a turn. A successful main reply or tool call resumes delivery. `/agents recover check` can deliberately send queued results when idle and may start another request. See [completion recovery](docs/workers/README.md#completion-recovery).
 
 For diagnostics, use `/provider-trace on` in the affected chat before continuing normal work. It records structured Codex request metadata for failures **and** successes, without saving prompts or raw provider events. See [how to capture and compare traces offline](docs/provider-trace.md).
+
+## Codex request recovery (experimental)
+
+Open **`/dankhole`** when idle. Three independent switches are **off by default** and persist in the user’s `compact-tools.json`:
+
+- **Codex chat retry recovery** requests HTTP streaming (SSE) on eligible main and worker retries after a recognized transport failure. Pi 1.12 already remembers some WebSocket failures, so the retry may have used HTTP anyway.
+- **Codex compaction retry recovery** requests SSE for the remaining retries of a main-session summary after a WebSocket idle timeout. Compaction does not share chat’s fallback memory. Avoid this option with another custom compactor or required provider-header hooks.
+- **Recovery diagnostics** records local metadata only for enabled paths, separately from `/provider-trace`.
+
+Pi controls retry limits and backoff. Esc cancels the main operation; stop workers with the usual controls. Dankhole never replays a prompt, tool or shell command, restarts a worker, or retries because of a stall warning. See the [recovery guide](docs/compaction-recovery.md) for session overrides, logs and host limitations.
 
 ## Development
 

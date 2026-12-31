@@ -14,7 +14,7 @@ Pi Dankhole interface module with compact tool calls, a Powerline-style status l
 
 Backgrounds are consistent by tool type: **read amber, bash purple, edit rust, write graphite, codemode mauve, and Agent rose**. Other tool names receive a stable palette color (colors may repeat). Dark/light palettes follow Pi's active theme. Expanded details keep the same panel color; failures remain marked with a red cross.
 
-A fixed top bar shows the latest user input only while it is off-screen, and the input border can show elapsed time. Existing tool execution, arguments, and results are unchanged. The optional question feature adds `ask_user` and `resolve_question` tools, question guidance, and session records so user decisions remain visible and recoverable. No progress widget is installed.
+A fixed top bar shows the latest user input only while it is off-screen, and the input border can show elapsed time. Existing tool execution, arguments, and results are unchanged. The optional question feature adds `ask_user` and `resolve_question` tools, question guidance, and session records so user decisions remain visible and recoverable. The optional compaction recovery countdown appears only during retries.
 
 ## Activate and use
 
@@ -53,6 +53,9 @@ Settings are global, in `~/.pi/agent/compact-tools.json` (or the configured Pi a
   "assistantPanels": true,
   "collapseThinking": true,
   "keepAwake": false,
+  "recoverModelRequests": false,
+  "recoverCompactions": false,
+  "recoveryDiagnostics": false,
   "backgrounds": "tool",
   "tools": {}
 }
@@ -91,6 +94,16 @@ For example, compact only edits and writes:
 By default, the renderer applies to **all tool names**, including built-ins, `codemode`, subagent calls, and late-registered MCP tools. Codemode's short list is inferred from literal `tools.name(...)` calls in its script; it is a hint, not an execution trace.
 
 Malformed settings produce a warning and leave native tool rendering in place. Concurrent settings changes are rejected rather than overwritten. Settings saves use a short-lived `compact-tools.json.lock`; if Pi crashes during a save and leaves that file, verify no save is running before removing it.
+
+## Optional Codex recovery
+
+Open `/dankhole` while idle. These three switches are independent and **off by default**. Escape saves your choices and reloads the idle session. Only the user `compact-tools.json` supplies saved defaults, not project or worker settings. Use JSON booleans (`true` or `false`); a missing, unreadable or invalid file leaves all three defaults off.
+
+- **Codex chat retry recovery** (`recoverModelRequests`) covers main and worker chats.
+- **Codex compaction retry recovery** (`recoverCompactions`) covers main-session Codex compaction only. `/compaction-recovery on` or `off` overrides it for the current session without changing the saved default. Use `/compaction-recovery status` to check it or `reset` to return to the saved default.
+- **Recovery diagnostics** (`recoveryDiagnostics`) opts in to local metadata logging only for enabled recovery paths. It does not enable either recovery switch or `/provider-trace`. Prompts, raw errors and headers are not logged.
+
+After a recognized Codex transport failure, recovery requests HTTP streaming (SSE) for an eligible retry **already scheduled by Pi**. For compaction, only an exact WebSocket idle timeout triggers the switch. Pi still controls retry limits, backoff and cancellation. Recovery adds no requests, never restarts a worker, and does not act on stall warnings. See the [recovery guide](compaction-recovery.md) for limitations.
 
 ## Optional macOS keep-awake
 

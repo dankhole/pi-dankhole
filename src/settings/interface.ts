@@ -1,12 +1,23 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { getSettingsListTheme } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, getSettingsListTheme } from "@earendil-works/pi-coding-agent";
 import { Container, getKeybindings, type SettingItem, SettingsList, Text } from "@earendil-works/pi-tui";
 
 export type Mode = "compact" | "normal";
-export interface Settings {
+export interface RecoverySettings {
+  recoverModelRequests: boolean;
+  recoverCompactions: boolean;
+  recoveryDiagnostics: boolean;
+}
+const recoveryDefaults = (): RecoverySettings => ({
+  recoverModelRequests: false,
+  recoverCompactions: false,
+  recoveryDiagnostics: false,
+});
+
+export interface Settings extends RecoverySettings {
   defaultMode: Mode;
   errorPreview: boolean;
   groupConsecutive: boolean;
@@ -24,7 +35,7 @@ export interface Settings {
   backgrounds: "tool" | "status" | "none";
   tools: Record<string, Mode>;
 }
-export const defaults = (): Settings => ({ defaultMode: "compact", errorPreview: false, groupConsecutive: true, pinLatestPrompt: true, showChatTimer: false, powerlineStatus: true, showTokenTotals: false, showCodexUsage: false, compactionNoticePercent: 20, questionUI: true, textBlockPanels: true, assistantPanels: true, collapseThinking: true, keepAwake: false, backgrounds: "tool", tools: {} });
+export const defaults = (): Settings => ({ defaultMode: "compact", errorPreview: false, groupConsecutive: true, pinLatestPrompt: true, showChatTimer: false, powerlineStatus: true, showTokenTotals: false, showCodexUsage: false, compactionNoticePercent: 20, questionUI: true, textBlockPanels: true, assistantPanels: true, collapseThinking: true, keepAwake: false, ...recoveryDefaults(), backgrounds: "tool", tools: {} });
 const isMode = (value: unknown): value is Mode => value === "compact" || value === "normal";
 
 export function loadSettings(path: string): { settings: Settings; raw: string | undefined } {
@@ -47,12 +58,26 @@ export function loadSettings(path: string): { settings: Settings; raw: string | 
     || (value.assistantPanels !== undefined && typeof value.assistantPanels !== "boolean")
     || (value.collapseThinking !== undefined && typeof value.collapseThinking !== "boolean")
     || (value.keepAwake !== undefined && typeof value.keepAwake !== "boolean")
+    || (value.recoverModelRequests !== undefined && typeof value.recoverModelRequests !== "boolean")
+    || (value.recoverCompactions !== undefined && typeof value.recoverCompactions !== "boolean")
+    || (value.recoveryDiagnostics !== undefined && typeof value.recoveryDiagnostics !== "boolean")
     || (value.backgrounds !== undefined && !["tool", "status", "none"].includes(value.backgrounds))
     || (value.tools !== undefined && (!value.tools || typeof value.tools !== "object"
       || Array.isArray(value.tools) || Object.values(value.tools).some(mode => !isMode(mode))))) {
     throw new Error(`Invalid compact-tools settings: ${path}`);
   }
   return { settings: { ...defaults(), ...value, tools: { ...value.tools } }, raw };
+}
+
+export function loadRecoverySettings(agentDir?: string): RecoverySettings {
+  try {
+    const { settings } = loadSettings(join(agentDir ?? getAgentDir(), "compact-tools.json"));
+    const { recoverModelRequests, recoverCompactions, recoveryDiagnostics } = settings;
+    return { recoverModelRequests, recoverCompactions, recoveryDiagnostics };
+  } catch {
+    // The interface reports invalid settings; recovery must stay off even without a TUI.
+    return recoveryDefaults();
+  }
 }
 
 export function saveSettings(path: string, settings: Settings, expected: string | undefined): void {
@@ -74,7 +99,7 @@ export function saveSettings(path: string, settings: Settings, expected: string 
 
 export function registerSettings(pi: ExtensionAPI, path: string) {
   pi.registerCommand("dankhole", {
-    description: "Configure Pi Dankhole appearance, questions, and keep-awake settings",
+    description: "Configure Pi Dankhole appearance, questions, keep-awake, and Codex recovery",
     handler: async (_args, ctx) => {
       if (ctx.mode !== "tui") {
         ctx.ui.notify(`Edit ${path} to configure Pi Dankhole interface settings.`, "info");
@@ -120,6 +145,12 @@ export function registerSettings(pi: ExtensionAPI, path: string) {
               description: "Show cumulative input and output in the Powerline status line. Context and cost stay visible either way." },
             { id: "codex-usage", label: "Show Codex quota", currentValue: settings.showCodexUsage ? "on" : "off", values: ["on", "off"],
               description: "Show remaining quota from the local Codex CLI login in the Powerline status line." },
+            { id: "recover-model-requests", label: "Codex chat retry recovery", currentValue: settings.recoverModelRequests ? "on" : "off", values: ["on", "off"],
+              description: "Use SSE on eligible Pi retries after Codex transport errors in main and worker chats." },
+            { id: "recover-compactions", label: "Codex compaction retry recovery", currentValue: settings.recoverCompactions ? "on" : "off", values: ["on", "off"],
+              description: "Use SSE on eligible Pi retries after a Codex WebSocket idle timeout during main-session compaction only. Bypasses provider header hooks; avoid with other compactors." },
+            { id: "recovery-diagnostics", label: "Recovery diagnostics", currentValue: settings.recoveryDiagnostics ? "on" : "off", values: ["on", "off"],
+              description: "Opt in to local metadata logging for enabled recovery paths only. Does not enable recovery or provider tracing." },
             {
               id: "per-tool", label: "Per-tool options", currentValue: "open…",
               submenu: (_value, back) => {
@@ -153,6 +184,9 @@ export function registerSettings(pi: ExtensionAPI, path: string) {
             else if (id === "status") settings.powerlineStatus = value === "on";
             else if (id === "token-totals") settings.showTokenTotals = value === "on";
             else if (id === "codex-usage") settings.showCodexUsage = value === "on";
+            else if (id === "recover-model-requests") settings.recoverModelRequests = value === "on";
+            else if (id === "recover-compactions") settings.recoverCompactions = value === "on";
+            else if (id === "recovery-diagnostics") settings.recoveryDiagnostics = value === "on";
             else if (id === "compaction-notice") settings.compactionNoticePercent = Number.parseInt(value, 10);
             else if (id === "questions") settings.questionUI = value === "on";
             else if (id === "text-panels") settings.textBlockPanels = value === "on";

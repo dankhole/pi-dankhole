@@ -16,6 +16,7 @@ import { renderAgentName } from "../agent-color.js";
 import type { AgentManager } from "../agent-manager.js";
 import type { AgentRecord, ViewerMarkdownMode } from "../types.js";
 import { getLifetimeCost, getLifetimeTotal } from "../usage.js";
+import { workerRecoveryActivity } from "../worker-recovery.js";
 import { renderWorkerStall } from "../worker-stall.js";
 import { type AgentActivity, formatCost, formatMs, type Theme } from "./agent-widget.js";
 import { ConversationViewer, getConversationOverlayOptions, type ViewerBackgroundAction } from "./conversation-viewer.js";
@@ -444,6 +445,9 @@ export class FleetList {
       lines.push(this.renderAgentRow(a + 1, sel, row.record, width, theme));
       if (row.record.status === "running" && row.record.stall) {
         lines.push(truncateToWidth(renderWorkerStall(theme, "    ⎿ ", row.record.stall), width));
+      } else if (row.record.status !== "queued") {
+        const recovery = workerRecoveryActivity(row.record.session);
+        if (recovery) lines.push(truncateToWidth(theme.fg("dim", `    ⎿ ${recovery}`), width));
       }
     }
     if (hiddenBelow > 0) lines.push(rightAlign("", theme.fg("dim", `↓ ${hiddenBelow} more`), width));

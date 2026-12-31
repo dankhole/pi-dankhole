@@ -22,6 +22,7 @@ import {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import type { StallMonitor, StallTarget, WatchOptions } from "../session/stall-watch.js";
+import { loadRecoverySettings } from "../settings/interface.js";
 import { runInChildSessionContext } from "./child-context.js";
 import { buildParentContext, extractText } from "./context.js";
 import { detectEnv } from "./env.js";
@@ -33,6 +34,7 @@ import { preloadSkills } from "./skill-loader.js";
 import { BUILTIN_TOOL_NAMES, getEffectiveBuiltinToolNames, parseExtSelectors, SUBAGENT_TOOL_NAMES } from "./tool-names.js";
 import type { AgentConfig, ThinkingLevel } from "./types.js";
 import type { LifetimeUsage } from "./usage.js";
+import { observeWorkerRecovery } from "./worker-recovery.js";
 
 export { SUBAGENT_TOOL_NAMES } from "./tool-names.js";
 
@@ -545,7 +547,7 @@ type RunObserverOptions = Pick<RunOptions,
  * Shared by `runAgent` and `resumeAgent` so a resumed run is bounded exactly
  * like the first one (#368).
  */
-function observeRun(session: AgentSession, options: RunObserverOptions) {
+function observeRun(session: AgentSession, options: RunObserverOptions, agentDir?: string) {
   let turnCount = 0;
   let currentMessageText = "";
   const { stallWatch, signal } = options;
@@ -579,16 +581,19 @@ function observeRun(session: AgentSession, options: RunObserverOptions) {
     restoreTransform = () => { if (agent.transformContext === transform) agent.transformContext = previous; };
   }
 
+  const recovery = observeWorkerRecovery(session, loadRecoverySettings(agentDir), lifetime ?? signal);
   const run = {
     steered: false,
     aborted: false,
     unsubscribe() {
+      recovery?.dispose();
       unsubscribe();
       restoreTransform?.();
       stopStallWatch();
     },
   };
   const unsubscribe = session.subscribe((event: AgentSessionEvent) => {
+    recovery?.observe(event);
     stall?.observe(event);
     if (event.type === "turn_end") {
       turnCount++;
@@ -599,6 +604,7 @@ function observeRun(session: AgentSession, options: RunObserverOptions) {
           session.steer("You have reached your turn limit. Wrap up immediately — provide your final answer now.");
         } else if (run.steered && turnCount >= options.maxTurns + graceTurns) {
           run.aborted = true;
+          recovery?.dispose();
           stopStallWatch();
           session.abort();
         }
@@ -1060,11 +1066,6 @@ export async function runAgent(
 
   options.onSessionCreated?.(session);
 
-  const run = observeRun(session, { ...options, maxTurns: resolveEffectiveMaxTurns(options.maxTurns ?? config.maxTurns) });
-
-  const collector = collectResponseText(session);
-  const cleanupAbort = forwardAbortSignal(session, options.signal);
-
   // Build the effective prompt: optionally prepend parent context
   let effectivePrompt = prompt;
   if (!options.resumeSessionFile && (options.inheritContext ?? config.inheritContext)) {
@@ -1077,6 +1078,9 @@ export async function runAgent(
   // Boundary for the history fallback: only assistant text produced from here
   // on counts as this run's output (a fresh session, so usually 0).
   const startLen = session.messages.length;
+  const run = observeRun(session, { ...options, maxTurns: resolveEffectiveMaxTurns(options.maxTurns ?? config.maxTurns) }, agentDir);
+  const collector = collectResponseText(session);
+  const cleanupAbort = forwardAbortSignal(session, options.signal);
   try {
     // A signal that fired before this point never calls the listener above, and
     // pi's `session.abort()` is a no-op until a run is active — so a child whose

@@ -1,14 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type ContextEvent, type ExtensionAPI, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { isCodexRequestBlock } from "./codex-request-block.js";
+import { appendDiagnostic } from "./diagnostic-log.js";
 import { loadWebSocketStats, snapshot, unknownWebSocket, webSocketDelta } from "./provider-websocket.js";
 
 const NOTIFICATION = "subagent-notification";
 
 const CODEX_API = "openai-codex-responses";
-const MAX_LOG_BYTES = 512 * 1024;
 const TERMINAL_EVENTS = ["error", "response.failed", "response.completed", "response.done", "response.incomplete"] as const;
 type TerminalEvent = (typeof TERMINAL_EVENTS)[number];
 
@@ -108,19 +108,6 @@ interface Attempt {
   streamError?: { code?: string; type?: string };
   incompleteReason?: string;
   blocked: boolean;
-}
-
-function append(path: string, row: object): void {
-  const line = JSON.stringify(row) + "\n";
-  if ((statSync(path, { throwIfNoEntry: false })?.size ?? 0) + Buffer.byteLength(line) > MAX_LOG_BYTES) {
-    try {
-      renameSync(path, `${path}.previous`);
-    } catch (error) {
-      // Another enabled Pi can have rotated the shared file since our stat.
-      if (object(error)?.code !== "ENOENT") throw error;
-    }
-  }
-  appendFileSync(path, line, { encoding: "utf8", mode: 0o600 });
 }
 
 export function registerProviderTrace(pi: ExtensionAPI): void {
@@ -252,7 +239,7 @@ export function registerProviderTrace(pi: ExtensionAPI): void {
               previousResponseIdPresent: attempt.previousResponseIdPresent,
             } : unknownWebSocket;
             try {
-              append(capture.path, {
+              appendDiagnostic(capture.path, {
                 schema: 1, capture: capture.id, sequence: ++capture.sequence, at: new Date().toISOString(),
                 worker: context ?? { trigger: "unknown" }, websocket,
                 model: /^[a-zA-Z0-9._:-]{1,100}$/.test(message.model) ? message.model : undefined,

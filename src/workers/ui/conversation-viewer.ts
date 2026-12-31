@@ -11,6 +11,7 @@ import { renderAgentName } from "../agent-color.js";
 import { extractText } from "../context.js";
 import type { AgentRecord, ViewerMarkdownMode } from "../types.js";
 import { getLifetimeCost, getLifetimeTotal, getSessionContextPercent } from "../usage.js";
+import { workerRecoveryActivity } from "../worker-recovery.js";
 import { renderWorkerStall, watchWorkerStall } from "../worker-stall.js";
 import type { Theme } from "./agent-widget.js";
 import { type AgentActivity, buildInvocationTags, describeActivity, fgPreservingNestedStyles, formatCost, formatDuration, formatSessionTokens } from "./agent-widget.js";
@@ -870,12 +871,11 @@ export class ConversationViewer implements Component, Focusable {
     const historyChanged = dimensionsChanged || changedFrom < messages.length || previousLength !== messages.length;
     // Activity can change without a message event; retain its own change check.
     const stall = this.record.status === "running" ? this.record.stall : undefined;
+    const activity = workerRecoveryActivity(this.session) ?? (messages.length > 0 && this.record.status === "running" && this.activity
+      ? describeActivity(this.activity.activeTools, this.activity.responseText) : undefined);
     const activityLine = stall
       ? truncateToWidth(renderWorkerStall(this.theme, "▍ ", stall, " · x twice"), width)
-      : messages.length > 0 && this.record.status === "running" && this.activity
-        ? truncateToWidth(this.theme.fg("accent", "▍ ") + this.theme.fg("dim",
-          describeActivity(this.activity.activeTools, this.activity.responseText)), width)
-        : undefined;
+      : activity ? truncateToWidth(this.theme.fg("accent", "▍ ") + this.theme.fg("dim", activity), width) : undefined;
     if (historyChanged || activityLine !== this.activityLine) {
       changedFrom = Math.min(changedFrom, messages.length);
       // On activity-only changes the prefix is the full history, excluding the old activity.

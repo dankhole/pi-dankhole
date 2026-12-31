@@ -128,6 +128,12 @@ Persisted child sessions appear beneath their spawning session in Pi's `/resume`
 
 Memory uses an explicit namespace, not the goal label. Existing memory files are not renamed or deleted. Workers without write capability receive read-only memory instructions; memory access respects tool denylists.
 
+### Codex model request retries
+
+**Codex chat retry recovery** in `/dankhole` applies to the main chat and to worker launches and resumes, including isolated workers. The runner reads the user preference at the start of each prompt, not from project settings. On an eligible native retry the widget, fleet and viewer can show the wait, HTTP streaming request and outcome. Stop the worker normally to cancel. These indicators do not add transcript entries or change tool scope, turn limits, usage accounting, resume or delivery. Pi may already be using HTTP. See the [recovery guide](../compaction-recovery.md).
+
+This is separate from recovering **completed results** with `/agents recover`.
+
 ### Completion recovery
 
 Two consecutive main-agent `Codex error: Request blocked.` responses pause automatic completion delivery for that session. Workers keep running. When a result is waiting, the TUI warns once and shows the hold; `/agents diagnostics` reports the guard state. This prevents another worker from immediately starting a third request. It doesn't change the provider, cancel requests Pi already accepted, or stop user input or Pi's own retries. One block alone leaves the usual recovery path open.

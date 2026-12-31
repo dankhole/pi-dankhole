@@ -11,6 +11,7 @@ import { renderAgentName } from "../agent-color.js";
 import type { AgentManager } from "../agent-manager.js";
 import type { AgentInvocation, AgentRecord, WidgetMode } from "../types.js";
 import { type ContextSessionLike, getLifetimeCost, getLifetimeTotal, getSessionContextPercent } from "../usage.js";
+import { workerRecoveryActivity } from "../worker-recovery.js";
 import { renderWorkerStall } from "../worker-stall.js";
 
 // ---- Constants ----
@@ -407,6 +408,8 @@ export class AgentWidget {
     const costText = this.showCost() ? formatCost(getLifetimeCost(a.lifetimeUsage)) : "";
     if (costText) parts.push(costText);
     parts.push(duration);
+    const recovery = workerRecoveryActivity(a.session);
+    if (recovery) parts.push(recovery);
 
     return `${icon} ${renderAgentName(a.description, theme, { fallbackColor: this.sectionColors() ? "text" : "dim" })} ${theme.fg("dim", "·")} ${theme.fg("dim", parts.join(" · "))}${statusText}`;
   }
@@ -492,7 +495,7 @@ export class AgentWidget {
       const statsText = parts.join(" · ");
 
       const activity = a.preparingWorktree ? "preparing worktree…"
-        : bg ? describeActivity(bg.activeTools, bg.responseText) : "thinking…";
+        : workerRecoveryActivity(a.session) ?? (bg ? describeActivity(bg.activeTools, bg.responseText) : "thinking…");
       const activityText = a.stall
         ? renderWorkerStall(theme, " ⎿ ", a.stall)
         : theme.fg("dim", ` ⎿ ${activity}`);

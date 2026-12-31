@@ -64,7 +64,7 @@ describe("single package composition", () => {
     const extension = await loadPackage();
     expect(extension.resolvedPath).toBe(join(packageRoot, "src/index.ts"));
     expect([...extension.tools.keys()].sort()).toEqual(["Agent", "ask_user", "get_subagent_result", "resolve_question", "steer_subagent", "stop_subagent"]);
-    expect([...extension.commands.keys()].sort()).toEqual(["agents", "dankhole", "latest-input", "provider-trace", "q", "questions"]);
+    expect([...extension.commands.keys()].sort()).toEqual(["agents", "compaction-recovery", "dankhole", "latest-input", "provider-trace", "q", "questions"]);
     expect(extension.handlers.has("provider_stream_event")).toBe(false);
     // Exercise opt-in under Pi's real loader, not just the direct factory. Its
     // pi-ai aliases need not expose the optional WebSocket debug subpath.
@@ -210,9 +210,11 @@ describe("single package composition", () => {
     const child = await runInChildSessionContext(loadPackage);
     expect([...child.tools.keys()].sort()).toEqual(["ask_user", "resolve_question"]);
     expect(child.commands.has("agents")).toBe(false);
+    expect(child.commands.has("compaction-recovery")).toBe(false);
     expect(child.toolRenderers).toHaveLength(1);
     expect(child.handlers.get("context_with_system")).toHaveLength(1);
     expect(child.handlers.has("message_update")).toBe(false);
+    expect(child.handlers.has("session_before_compact")).toBe(false);
     expect(Reflect.get(globalThis, managerKey)).toBe(rootManager);
   });
 });
